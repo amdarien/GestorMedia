@@ -1,0 +1,283 @@
+use super::*;
+#[derive(Default)]
+pub struct Config {
+    profile: String,
+    exclusion: String,
+    token: String,
+    loaded: bool,
+    notice: String,
+}
+impl Desktop {
+    fn persist(&mut self, next: store::Settings) {
+        if self.smoke {
+            return;
+        }
+        match store::save(&next) {
+            Ok(()) => {
+                self.prefs = next;
+                self.status = "Preferencias guardadas".into()
+            }
+            Err(e) => self.status = format!("No se pudo guardar. {e}"),
+        }
+    }
+    pub fn profiles(&mut self, ui: &mut Ui) {
+        if self.preview.is_some() {
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Novela / Serie").clicked() {
+                self.pattern = "{nombre} S{temp:02}E{cap:02}.{ext}".into();
+                self.seq = false
+            }
+            let mut remove = None;
+            ui.menu_button("Mis perfiles", |ui| {
+                if self.prefs.profiles.is_empty() {
+                    muted(ui, "Guarda tus reglas con un nombre.")
+                }
+                for (name, p) in &self.prefs.profiles {
+                    ui.horizontal(|ui| {
+                        if ui.button(name).clicked() {
+                            self.pattern = p.pattern.clone();
+                            self.seq = p.seq;
+                            self.subtitles = p.subtitles;
+                            self.config.profile = name.clone();
+                            ui.close_menu()
+                        }
+                        if ui
+                            .small_button("×")
+                            .on_hover_text("Quitar perfil")
+                            .clicked()
+                        {
+                            remove = Some(name.clone());
+                            ui.close_menu()
+                        }
+                    });
+                }
+            });
+            if let Some(k) = remove {
+                let mut next = self.prefs.clone();
+                next.profiles.remove(&k);
+                self.persist(next)
+            }
+            ui.add(
+                TextEdit::singleline(&mut self.config.profile)
+                    .hint_text("Nombre del perfil")
+                    .desired_width(145.),
+            );
+            let name = self.config.profile.trim().to_owned();
+            let label = if self.prefs.profiles.contains_key(&name) {
+                "Actualizar perfil"
+            } else {
+                "Guardar perfil"
+            };
+            if ui
+                .add_enabled(
+                    !name.is_empty() && !self.pattern.trim().is_empty(),
+                    Button::new(label),
+                )
+                .clicked()
+            {
+                let mut next = self.prefs.clone();
+                next.profiles.insert(
+                    name,
+                    store::Profile {
+                        pattern: self.pattern.clone(),
+                        seq: self.seq,
+                        subtitles: self.subtitles,
+                    },
+                );
+                self.persist(next)
+            }
+        });
+    }
+    pub fn settings_ui(&mut self, ui: &mut Ui) {
+        card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            self.updater.panel(ui);
+            let mut next = self.prefs.clone();
+            if ui
+                .checkbox(&mut next.updates, "Comprobar al abrir GestorMedia")
+                .changed()
+            {
+                self.persist(next)
+            }
+        });
+        card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.strong("Apariencia");
+            let mut motion = !self.prefs.motion;
+            if ui.checkbox(&mut motion, "Reducir movimiento").changed() {
+                let mut next = self.prefs.clone();
+                next.motion = !motion;
+                self.persist(next)
+            }
+        });
+        card().show(ui,|ui|{
+ ui.set_width(ui.available_width());
+ ui.strong("Metadatos");
+ muted(ui,"Guarda tu clave de TMDB en el Administrador de credenciales. Sin clave, TVmaze permite buscar series.");
+ ui.horizontal_wrapped(|ui|{
+ ui.add(TextEdit::singleline(&mut self.config.token).password(true).hint_text("Clave o token de TMDB"));
+ if ui.button("Guardar clave").clicked()&&!self.smoke{
+ let key=self.config.token.trim().trim_start_matches("Bearer ").trim().to_owned();
+ match metadata::tmdb_token("store".into(),Some(key)){
+ Ok(_)=>{self.config.token.clear();self.config.notice="Clave guardada".into();self.config.loaded=true},
+ Err(e)=>self.config.notice=e}
+ }
+ if ui.button("Olvidar clave").clicked()&&!self.smoke{
+ match metadata::tmdb_token("forget".into(),None){Ok(_)=>{self.config.notice="Clave eliminada".into();self.config.loaded=false},Err(e)=>self.config.notice=e}
+ }
+ });
+ if !self.config.notice.is_empty(){ui.label(&self.config.notice);}
+ });
+        card().show(ui,|ui|{
+ ui.set_width(ui.available_width());
+ ui.strong("Exclusiones de metadatos");
+ muted(ui,"Los nombres se aplican en todos los discos. Una ruta cubre también sus subcarpetas. Las fichas excluidas se gestionan solo en local.");
+ ui.horizontal_wrapped(|ui|{
+ ui.add(TextEdit::singleline(&mut self.config.exclusion).hint_text("Nombre o ruta"));
+ let mut add=ui.button("Añadir").clicked();
+ if ui.button("Elegir carpeta").clicked(){if let Some(p)=rfd::FileDialog::new().pick_folder(){self.config.exclusion=p.display().to_string();add=true}}
+ let value=self.config.exclusion.trim().to_string();
+ if add&&!value.is_empty()&&!self.prefs.exclusions.iter().any(|s|s.eq_ignore_ascii_case(&value)){let mut next=self.prefs.clone();next.exclusions.push(value);self.persist(next);self.config.exclusion.clear();}
+ });
+ for (i,rule) in self.prefs.exclusions.clone().iter().enumerate(){
+ ui.horizontal_wrapped(|ui|{
+ if ui.small_button("Quitar").clicked(){let mut next=self.prefs.clone();next.exclusions.remove(i);self.persist(next)}
+ ui.label(rule);
+ });
+ }
+ });
+    }
+    pub fn ficha(&mut self, ui: &mut Ui, id: usize) {
+        if ui.button("←   Volver a la colección").clicked() {
+            self.current = None;
+            return;
+        }
+        let w = &self.library_data.works[id];
+        let key = store::key(w);
+        let series = w.series;
+        let local = self.library_data.local(w, &self.prefs);
+        ui.heading(&self.edit.title);
+        if local {
+            muted(ui, "Solo local · Carpeta excluida");
+        }
+        if !self.edit.genre.is_empty() {
+            ui.colored_label(ACCENT, &self.edit.genre);
+        }
+        if !self.edit.plot.is_empty() {
+            ui.label(&self.edit.plot);
+        }
+        if !self.edit.cast.is_empty() {
+            muted(ui, &self.edit.cast)
+        }
+        ui.collapsing("Archivos de la ficha", |ui| {
+            if ui.button("Revisar NFO y cartel").clicked() {
+                self.export(id, true)
+            }
+            if !series && ui.button("Organizar película en su carpeta").clicked() {
+                self.export(id, false)
+            }
+        });
+        let mut save = false;
+        ui.horizontal_wrapped(|ui| {
+            if !local && primary(ui, "Actualizar metadatos") {
+                let input = self.edit.clone();
+                self.start("Buscando ficha", move |_, _| {
+                    let token = metadata::tmdb_token("load".into(), None).unwrap_or_default();
+                    metadata::lookup(&input, series, &token).map(Event::Lookup)
+                })
+            }
+            save = ui
+                .add_enabled(
+                    !self.edit.title.trim().is_empty(),
+                    Button::new("Guardar ficha"),
+                )
+                .clicked();
+            muted(ui, &self.edit.source);
+        });
+        ui.collapsing("Identificar o corregir ficha",|ui|{
+ for (name,v) in [("Título",&mut self.edit.title),("Año",&mut self.edit.year),("ID de IMDb",&mut self.edit.imdb),("Género",&mut self.edit.genre),("Reparto",&mut self.edit.cast)]{
+ ui.horizontal(|ui|{ui.add_sized([96.,30.],Label::new(name));if ui.text_edit_singleline(v).changed(){self.edit.source="Manual".into()}});
+ }
+ if ui.text_edit_multiline(&mut self.edit.plot).changed(){self.edit.source="Manual".into()}
+ muted(ui,"El ID es opcional y tiene prioridad en la búsqueda. Para buscar por nombre, deja el ID vacío.");
+ });
+        if save && !self.smoke {
+            if self.edit.source.is_empty() {
+                self.edit.source = "Manual".into()
+            }
+            match store::db(&data()).and_then(|db| store::record(&db, &key, &self.edit)) {
+                Ok(()) => {
+                    self.library_data.info.insert(key, self.edit.clone());
+                    self.status = "Ficha guardada".into();
+                    self.filter()
+                }
+                Err(e) => self.status = e.to_string(),
+            }
+        }
+    }
+    pub fn metadata_bar(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            muted(
+                ui,
+                format!(
+                    "{} de {} títulos",
+                    self.visible.len(),
+                    self.library_data.works.len()
+                ),
+            );
+            if !self.visible.is_empty()
+                && ui
+                    .button("Actualizar metadatos")
+                    .on_hover_text(
+                        "Busca los títulos filtrados. Conserva fichas manuales y exclusiones.",
+                    )
+                    .clicked()
+                && !self.smoke
+            {
+                let mut tasks = vec![];
+                for &i in &self.visible {
+                    let w = &self.library_data.works[i];
+                    let id = store::key(w);
+                    if self.library_data.local(w, &self.prefs) {
+                        continue;
+                    }
+                    let m = self
+                        .library_data
+                        .info
+                        .get(&id)
+                        .cloned()
+                        .unwrap_or_else(|| metadata::initial(&w.title));
+                    if m.source != "Manual" {
+                        tasks.push((id, w.series, m))
+                    }
+                }
+                self.start("Actualizando metadatos", move |tx, stop| {
+                    let token = metadata::tmdb_token("load".into(), None).unwrap_or_default();
+                    let db = store::db(&data()).map_err(|e| e.to_string())?;
+                    let n = tasks.len();
+                    let mut ok = 0;
+                    for (i, (id, series, m)) in tasks.into_iter().enumerate() {
+                        if stop.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let _ = tx.send(Event::Progress(i, n));
+                        if let Ok(info) = metadata::lookup(&m, series, &token) {
+                            store::record(&db, &id, &info).map_err(|e| e.to_string())?;
+                            ok += 1;
+                        }
+                        if n > 1 {
+                            std::thread::sleep(Duration::from_millis(550))
+                        }
+                    }
+                    Ok(Event::Imported(
+                        ok,
+                        n - ok,
+                        store::load(&db).map_err(|e| e.to_string())?,
+                    ))
+                })
+            }
+        });
+    }
+}

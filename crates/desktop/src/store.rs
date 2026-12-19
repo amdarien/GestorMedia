@@ -1,0 +1,297 @@
+use super::{model, ScanResult};
+use gestormedia_core::{history, parser, scanner::ScannedFile};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, path::Path};
+pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+#[derive(Default, Clone, Serialize, Deserialize)]
+pub struct Profile {
+    pub pattern: String,
+    pub seq: bool,
+    pub subtitles: bool,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub profiles: BTreeMap<String, Profile>,
+    pub exclusions: Vec<String>,
+    pub motion: bool,
+    pub updates: bool,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            profiles: BTreeMap::new(),
+            exclusions: vec!["Animados".into()],
+            motion: true,
+            updates: true,
+        }
+    }
+}
+fn norm(value: &str) -> String {
+    value
+        .trim()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_lowercase()
+}
+impl Settings {
+    pub fn local(&self, path: &str) -> bool {
+        let path = norm(path);
+        self.exclusions.iter().any(|raw| {
+            let v = norm(raw);
+            if v.contains('\\') || v.ends_with(':') {
+                path == v || path.starts_with(&format!("{v}\\"))
+            } else {
+                !v.is_empty() && path.split('\\').any(|part| part == v)
+            }
+        })
+    }
+}
+#[derive(Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Meta {
+    pub title: String,
+    pub poster: String,
+    pub original: String,
+    pub genre: String,
+    pub cast: String,
+    pub plot: String,
+    pub imdb: String,
+    pub source: String,
+    pub year: String,
+}
+pub fn db(dir: &Path) -> Result<Connection> {
+    std::fs::create_dir_all(dir)?;
+    let db = Connection::open(dir.join("coleccion.sqlite3"))?;
+    db.busy_timeout(std::time::Duration::from_secs(3))?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY,parent TEXT NOT NULL,json TEXT NOT NULL);
+ CREATE INDEX IF NOT EXISTS directory ON files(parent);
+ CREATE TABLE IF NOT EXISTS prefs(id INTEGER PRIMARY KEY,json TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS meta(id TEXT PRIMARY KEY,json TEXT NOT NULL);")?;
+    Ok(db)
+}
+pub fn preferences(db: &Connection) -> Result<Settings> {
+    let s: Option<String> = db
+        .query_row("SELECT json FROM prefs WHERE id=1", [], |r| r.get(0))
+        .optional()?;
+    Ok(match s {
+        Some(raw) => serde_json::from_str(&raw)?,
+        None => Settings::default(),
+    })
+}
+pub fn save(settings: &Settings) -> Result<()> {
+    db(&super::data())?.execute(
+        "INSERT OR REPLACE INTO prefs VALUES(1,?)",
+        [serde_json::to_string(settings)?],
+    )?;
+    Ok(())
+}
+pub fn key(w: &model::Work) -> String {
+    format!("{}:{}", w.series, w.title.to_lowercase())
+}
+#[derive(Default)]
+pub struct Collection {
+    pub files: Vec<ScannedFile>,
+    pub info: BTreeMap<String, Meta>,
+    pub works: Vec<model::Work>,
+}
+impl Collection {
+    pub fn local(&self, w: &model::Work, prefs: &Settings) -> bool {
+        w.seasons
+            .values()
+            .flatten()
+            .any(|i| prefs.local(&self.files[*i].parent_dir))
+    }
+}
+pub fn load(db: &Connection) -> Result<Collection> {
+    let mut out = Collection::default();
+    let mut q = db.prepare("SELECT json FROM files ORDER BY path")?;
+    for row in q.query_map([], |r| r.get::<_, String>(0))? {
+        out.files.push(serde_json::from_str(&row?)?)
+    }
+    out.works = model::group(&out.files);
+    let mut m = db.prepare("SELECT id,json FROM meta")?;
+    for row in m.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        let (id, text) = row?;
+        out.info.insert(id, serde_json::from_str(&text)?);
+    }
+    Ok(out)
+}
+pub fn record(db: &Connection, id: &str, info: &Meta) -> Result<()> {
+    db.execute(
+        "INSERT OR REPLACE INTO meta VALUES(?,?)",
+        params![id, serde_json::to_string(info)?],
+    )?;
+    Ok(())
+}
+pub fn index(db: &mut Connection, scan: &ScanResult, recursive: bool) -> Result<Collection> {
+    let tx = db.transaction()?;
+    let root = norm(&scan.directory);
+    if scan.warnings.is_empty() {
+        tx.execute(
+            "DELETE FROM files WHERE parent=?1 OR (?2 AND instr(parent,?3)=1)",
+            params![root, recursive, format!("{root}\\")],
+        )?;
+    }
+    {
+        let mut put = tx.prepare("INSERT OR REPLACE INTO files VALUES(?,?,?)")?;
+        for f in &scan.files {
+            put.execute(params![
+                norm(&f.full_path),
+                norm(&f.parent_dir),
+                serde_json::to_string(f)?
+            ])?;
+        }
+    }
+    tx.commit()?;
+    load(db)
+}
+pub fn moved(db: &mut Connection, paths: &[(String, String)]) -> Result<()> {
+    let tx = db.transaction()?;
+    let mut pending = vec![];
+    for (a, b) in paths {
+        let old = norm(a);
+        let row: Option<String> = tx
+            .query_row("SELECT json FROM files WHERE path=?", [&old], |r| r.get(0))
+            .optional()?;
+        if let Some(json) = row {
+            let mut f: ScannedFile = serde_json::from_str(&json)?;
+            let path = Path::new(b);
+            f.full_path = b.clone();
+            f.file_name = path
+                .file_name()
+                .ok_or("Archivo inválido")?
+                .to_string_lossy()
+                .into();
+            f.parent_dir = path
+                .parent()
+                .ok_or("Carpeta inválida")?
+                .display()
+                .to_string();
+            f.stem = path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into();
+            f.detected = parser::parse_media_filename(path);
+            f.episode_end = parser::episode_range(&f.stem).map(|r| r.1);
+            f.signature = history::signature(path)?;
+            tx.execute("DELETE FROM files WHERE path=?", [old])?;
+            pending.push(f);
+        }
+    }
+    for f in pending {
+        tx.execute(
+            "INSERT OR REPLACE INTO files VALUES(?,?,?)",
+            params![
+                norm(&f.full_path),
+                norm(&f.parent_dir),
+                serde_json::to_string(&f)?
+            ],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gestormedia_core::{cleanup, inventory, scanner, transfer};
+    use std::fs;
+    #[test]
+    fn exclusions() {
+        let mut prefs = Settings::default();
+        assert!(prefs.local("Media/animados/Extras"));
+        assert!(!prefs.local("Media/Animados largos"));
+        prefs.exclusions = vec!["Media/Local".into()];
+        assert!(prefs.local("Media/LOCAL/T1"));
+        assert!(!prefs.local("Media/Locales"));
+    }
+    #[test]
+    fn reopen_relocate_quarantine() -> Result<()> {
+        let dir = std::env::current_dir()?.join(format!(
+            "gm-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        fs::create_dir(&dir)?;
+        let data = dir.join("datos");
+        let first = dir.join("Puerto T1");
+        let other = dir.join("Peliculas");
+        let dest = dir.join("destino");
+        fs::create_dir_all(&first)?;
+        fs::create_dir(&other)?;
+        fs::create_dir(&dest)?;
+        let episode = first.join("1x01 - Inicio.mp4");
+        let film = other.join("211 [2018].mpg");
+        let note = first.join("serie.nfo");
+        for f in [&episode, &film, &note] {
+            fs::write(f, b"test")?
+        }
+        let scan = |path: &Path| {
+            scanner::scan_directory(&scanner::ScanOptions {
+                directory: path.display().to_string(),
+                recursive: true,
+                extensions: scanner::default_video_extensions(),
+            })
+        };
+        let mut conn = db(&data)?;
+        let a = index(&mut conn, &scan(&first)?, true)?;
+        let id = key(&a.works[0]);
+        record(
+            &conn,
+            &id,
+            &Meta {
+                title: "Puerto".into(),
+                genre: "Drama".into(),
+                ..Default::default()
+            },
+        )?;
+        index(&mut conn, &scan(&other)?, true)?;
+        drop(conn);
+        let mut conn = db(&data)?;
+        let both = load(&conn)?;
+        assert_eq!(both.works.len(), 2);
+        assert_eq!(both.info[&id].genre, "Drama");
+        let hit = cleanup::search(&first, vec![".nfo".into()], &|| true, &|_, _, _| {})?
+            .rows
+            .remove(0);
+        assert!(inventory::clean(&data, vec![(hit.path, hit.stamp)], "stage")?.is_empty());
+        assert!(!note.exists());
+        assert!(episode.exists());
+        let b = inventory::bins(&data)?.remove(0);
+        assert!(inventory::clean(&data, vec![(b.id, String::new())], "restore")?.is_empty());
+        assert_eq!(fs::read(&note)?, b"test");
+        let to = dest.join(film.file_name().unwrap());
+        let item = transfer::Item {
+            from: film.clone(),
+            to: to.clone(),
+            stamp: history::signature(&film)?,
+        };
+        transfer::run(&data, vec![item], String::new(), "start".into(), &|| true)?;
+        moved(
+            &mut conn,
+            &[(film.display().to_string(), to.display().to_string())],
+        )?;
+        assert!(load(&conn)?
+            .files
+            .iter()
+            .any(|f| Path::new(&f.full_path) == to));
+        let job = transfer::jobs(&data)?.remove(0);
+        transfer::run(&data, vec![], job.id, "undo".into(), &|| true)?;
+        moved(
+            &mut conn,
+            &[(to.display().to_string(), film.display().to_string())],
+        )?;
+        assert!(load(&conn)?
+            .files
+            .iter()
+            .any(|f| Path::new(&f.full_path) == film));
+        drop(conn);
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+}

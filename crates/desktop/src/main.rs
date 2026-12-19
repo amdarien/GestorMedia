@@ -1,6 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod art;
 mod browser;
+mod metadata;
 mod model;
+mod settings;
+mod store;
+mod theme;
+mod tools;
+mod updates;
 use eframe::egui::*;
 use gestormedia_core::{
     duplicates,
@@ -18,19 +25,23 @@ use std::{
     time::{Duration, Instant},
 };
 
-const BG: Color32 = Color32::from_rgb(15, 18, 25);
+const BG: Color32 = Color32::from_rgb(14, 20, 31);
 const CARD: Color32 = Color32::from_rgb(24, 29, 40);
-const LINE: Color32 = Color32::from_rgb(47, 54, 70);
+const LINE: Color32 = Color32::from_rgb(43, 53, 70);
 const DIM: Color32 = Color32::from_rgb(160, 174, 196);
-const ACCENT: Color32 = Color32::from_rgb(154, 155, 255);
+const ACCENT: Color32 = Color32::from_rgb(170, 183, 255);
 const OK: Color32 = Color32::from_rgb(96, 219, 180);
-const TABS: [&str; 4] = ["Mis discos", "Biblioteca", "Renombrar", "Duplicados"];
+const TABS: [&str; 7] = [
+    "Mis discos",
+    "Biblioteca",
+    "Renombrar",
+    "Duplicados",
+    "Limpieza",
+    "Traslados",
+    "Configuración",
+];
 fn card() -> Frame {
-    Frame::new()
-        .fill(CARD)
-        .corner_radius(10)
-        .stroke(Stroke::new(1_f32, LINE))
-        .inner_margin(16)
+    theme::glass()
 }
 fn muted(ui: &mut Ui, s: impl Into<String>) {
     ui.label(RichText::new(s).color(DIM).size(13.));
@@ -38,7 +49,8 @@ fn muted(ui: &mut Ui, s: impl Into<String>) {
 fn primary(ui: &mut Ui, s: &str) -> bool {
     ui.add(
         Button::new(RichText::new(s).strong().color(Color32::WHITE))
-            .fill(Color32::from_rgb(92, 86, 201)),
+            .wrap_mode(TextWrapMode::Extend)
+            .fill(Color32::from_rgb(84, 80, 196)),
     )
     .clicked()
 }
@@ -62,10 +74,14 @@ enum Event {
     Browse(browser::Folder, bool),
     Folder(Option<PathBuf>),
     Progress(usize, usize),
-    Scan(ScanResult, Vec<model::Work>, bool),
+    Scan(ScanResult, store::Collection, bool),
+    Init(Vec<Drive>, store::Collection, store::Settings),
+    Lookup(store::Meta),
+    Imported(usize, usize, store::Collection),
+    Tool(tools::Output),
     Preview(Box<RenamePreviewRequest>, RenamePreviewResult),
     Duplicates(duplicates::Report),
-    Changed(String),
+    Changed(String, Option<store::Collection>),
     Undo(String, String),
     Error(String),
 }
@@ -78,7 +94,13 @@ struct Desktop {
     path: String,
     recursive: bool,
     scan: Option<ScanResult>,
-    works: Vec<model::Work>,
+    library_data: store::Collection,
+    posters: art::Posters,
+    prefs: store::Settings,
+    edit: store::Meta,
+    config: settings::Config,
+    updater: updates::Updates,
+    tools: tools::Tools,
     search: String,
     visible: Vec<usize>,
     current: Option<usize>,
@@ -130,6 +152,16 @@ impl Desktop {
             browser::read(root, &stop).map(|f| Event::Browse(f, new))
         })
     }
+    fn init(&mut self) {
+        self.start("Abriendo biblioteca", |_, _| {
+            let db = store::db(&data()).map_err(|e| e.to_string())?;
+            Ok(Event::Init(
+                inventory::drives(),
+                store::load(&db).map_err(|e| e.to_string())?,
+                store::preferences(&db).map_err(|e| e.to_string())?,
+            ))
+        })
+    }
     fn drives(&mut self) {
         self.start("Leyendo unidades", |_, _| {
             Ok(Event::Drives(inventory::drives()))
@@ -144,28 +176,50 @@ impl Desktop {
         if opts.directory.is_empty() {
             return;
         }
+        let smoke = self.smoke;
         self.start("Analizando vídeos", move |tx, stop| {
             let active = || !stop.load(Ordering::Relaxed);
             let s = scanner::scan_progress(&opts, &active, &|_, n, total| {
                 let _ = tx.send(Event::Progress(n, total));
             })
             .map_err(|e| e.to_string())?;
-            let works = model::group(&s.files);
+
             if !active() {
                 return Err("Análisis cancelado".into());
             }
-            Ok(Event::Scan(s, works, opts.recursive))
+            let library = if smoke {
+                store::Collection {
+                    works: model::group(&s.files),
+                    files: s.files.clone(),
+                    ..Default::default()
+                }
+            } else {
+                store::index(
+                    &mut store::db(&data()).map_err(|e| e.to_string())?,
+                    &s,
+                    opts.recursive,
+                )
+                .map_err(|e| e.to_string())?
+            };
+            Ok(Event::Scan(s, library, opts.recursive))
         });
     }
     fn filter(&mut self) {
         let q = self.search.trim().to_lowercase();
         self.visible = self
+            .library_data
             .works
             .iter()
             .enumerate()
             .filter(|(_, w)| {
                 (self.filter == 0 || self.filter == if w.series { 2 } else { 1 })
-                    && w.title.to_lowercase().contains(&q)
+                    && (q.is_empty()
+                        || w.title.to_lowercase().contains(&q)
+                        || self.library_data.info.get(&store::key(w)).is_some_and(|m| {
+                            [&m.genre, &m.cast, &m.title, &m.year, &m.imdb]
+                                .iter()
+                                .any(|v| v.to_lowercase().contains(&q))
+                        }))
             })
             .map(|(i, _)| i)
             .collect();
@@ -198,12 +252,32 @@ impl Desktop {
                 }
                 Event::Folder(Some(p)) => self.browse(p, true),
                 Event::Folder(None) => {}
-                Event::Scan(s, works, recursive) => {
+                Event::Init(drives, library, prefs) => {
+                    self.drives = drives;
+                    self.prefs = prefs;
+                    self.library_data = library;
+                    self.filter();
+                    self.status = format!("{} títulos guardados en el equipo", self.visible.len());
+                    if self.prefs.updates {
+                        self.updater.check()
+                    }
+                }
+                Event::Lookup(info) => {
+                    self.edit = info;
+                    self.status = "Revisa el resultado y pulsa Guardar ficha".into()
+                }
+                Event::Imported(ok, pending, library) => {
+                    self.library_data = library;
+                    self.filter();
+                    self.status = format!("Fichas actualizadas  {ok}     Pendientes  {pending}")
+                }
+                Event::Tool(output) => self.tool_result(output),
+                Event::Scan(s, library, recursive) => {
                     self.scanned_subfolders = recursive;
                     self.status = format!(
                         "Vídeos  {}     ·     Títulos  {}     ·     Avisos  {}     ·     {ms} ms",
                         s.files.len(),
-                        works.len(),
+                        library.works.len(),
                         s.warnings.len()
                     );
                     self.title = model::suggested(&s);
@@ -211,7 +285,7 @@ impl Desktop {
                     self.path = s.directory.clone();
                     self.selected = vec![true; s.files.len()];
                     self.scan = Some(s);
-                    self.works = works;
+                    self.library_data = library;
                     self.search.clear();
                     self.current = None;
                     self.filter = 0;
@@ -242,14 +316,14 @@ impl Desktop {
                     self.undo_info = Some((id, text));
                     self.confirm = Some(true)
                 }
-                Event::Changed(msg) => {
+                Event::Changed(msg, library) => {
                     self.status = msg;
                     self.browser = browser::Browser::default();
                     self.scan = None;
                     self.preview = None;
-                    self.works.clear();
+                    self.library_data = library.unwrap_or_default();
                     self.current = None;
-                    self.visible.clear();
+                    self.filter();
                     self.dups = None;
                     self.tab = 0
                 }
@@ -266,13 +340,19 @@ impl Desktop {
         self.mutating = true;
         self.start("Actualizando archivos", move |_, _| {
             let mut db = Store::for_command(&data()).map_err(|e| e.to_string())?;
-            let n = if undo {
+            let (n, paths): (usize, Vec<(String, String)>) = if undo {
                 let (_, page) = db.page(0, 1).map_err(|e| e.to_string())?;
                 let last = page.first().ok_or("Sin lotes para deshacer")?;
                 if expected.as_ref().map(|v| &v.0) != Some(&last.batch_id) {
                     return Err("El último lote ha cambiado. Compruébalo de nuevo.".into());
                 }
-                db.undo(&last.batch_id).map_err(|e| e.to_string())?
+                (
+                    db.undo(&last.batch_id).map_err(|e| e.to_string())?,
+                    last.operations
+                        .iter()
+                        .map(|o| (o.to_path.clone(), o.from_path.clone()))
+                        .collect(),
+                )
             } else {
                 let (req, preview) = prepared.ok_or("Revisa la vista previa")?;
                 let actual = renamer::build_preview(&req);
@@ -285,12 +365,26 @@ impl Desktop {
                 {
                     return Err("La carpeta cambió. Repite la vista previa.".into());
                 }
-                db.apply(&req).map_err(|e| e.to_string())?.renamed_count
+                let result = db.apply(&req).map_err(|e| e.to_string())?;
+                (
+                    result.renamed_count,
+                    result
+                        .batch
+                        .operations
+                        .into_iter()
+                        .map(|o| (o.from_path, o.to_path))
+                        .collect(),
+                )
             };
-            Ok(Event::Changed(format!(
-                "{n} archivos actualizados. Vuelve a analizar la carpeta."
-            )))
+            Ok(Self::after_move(n, &paths))
         })
+    }
+    fn after_move(n: usize, paths: &[(String, String)]) -> Event {
+        let result = store::db(&data()).and_then(|mut db| {
+            store::moved(&mut db, paths)?;
+            store::load(&db)
+        });
+        match result{Ok(library)=>Event::Changed(format!("{n} archivos actualizados"),Some(library)),Err(e)=>Event::Changed(format!("{n} archivos actualizados. Repite el análisis para refrescar la biblioteca. {e}"),None)}
     }
     fn disks(&mut self, ui: &mut Ui) {
         let mut open = None;
@@ -336,32 +430,14 @@ impl Desktop {
                 self.drives()
             }
         });
-        for d in &self.drives {
-            card().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(&d.root).strong().color(ACCENT));
-                    ui.strong(&d.label);
-                    if d.unavailable {
-                        muted(ui, "Sin conexión")
-                    } else {
-                        muted(
-                            ui,
-                            format!("{} libres de {}", bytes(d.free), bytes(d.total)),
-                        );
-                        if ui.button("Explorar").clicked() {
-                            open = Some((PathBuf::from(&d.root), true));
-                        }
-                    }
-                });
-                if d.total > 0 {
-                    ui.add(
-                        ProgressBar::new(1. - d.free as f32 / d.total as f32)
-                            .fill(ACCENT)
-                            .desired_height(5.),
-                    );
-                }
-            });
+        if self.drives.is_empty() {
+            muted(
+                ui,
+                "No hay unidades disponibles. Puedes elegir una carpeta manualmente.",
+            );
+        }
+        if let Some(root) = theme::drive_cards(ui, &self.drives, self.prefs.motion && !self.smoke) {
+            open = Some((root, true))
         }
         if let Some((root, new)) = open {
             self.browse(root, new)
@@ -380,11 +456,12 @@ impl Desktop {
     }
     fn library(&mut self, ui: &mut Ui) {
         if let Some(id) = self.current {
-            let w = &self.works[id];
-            if ui.button("←   Volver a la colección").clicked() {
-                self.current = None
+            self.ficha(ui, id);
+            if self.current.is_none() {
+                return;
             }
-            ui.heading(&w.title);
+            let w = &self.library_data.works[id];
+
             for (season, items) in &w.seasons {
                 let label = if w.series {
                     format!("Temporada {season}   ·   {} archivos", items.len())
@@ -396,7 +473,7 @@ impl Desktop {
                     .default_open(w.seasons.len() <= 2)
                     .show(ui, |ui| {
                         for &i in items {
-                            let f = &self.scan.as_ref().unwrap().files[i];
+                            let f = &self.library_data.files[i];
                             ui.horizontal_wrapped(|ui| {
                                 if let Some(n) = f.detected.episode {
                                     ui.colored_label(ACCENT, format!("Cap. {n:02}"));
@@ -419,7 +496,7 @@ impl Desktop {
                 .add(
                     TextEdit::singleline(&mut self.search)
                         .desired_width(240.)
-                        .hint_text("Buscar por título"),
+                        .hint_text("Título, género, actor, año o IMDb"),
                 )
                 .changed();
             for (i, t) in ["Todos", "Películas", "Series"].iter().enumerate() {
@@ -429,63 +506,10 @@ impl Desktop {
                 self.filter()
             }
         });
-        muted(
-            ui,
-            format!("Títulos en esta carpeta   ·   {}", self.visible.len()),
-        );
-        ScrollArea::vertical()
-            .id_salt("works")
-            .auto_shrink([false, false])
-            .show_rows(ui, 54., self.visible.len(), |ui, range| {
-                for row in range {
-                    let i = self.visible[row];
-                    let w = &self.works[i];
-                    ui.allocate_ui_with_layout(
-                        vec2(ui.available_width(), 54.),
-                        Layout::left_to_right(Align::Center),
-                        |ui| {
-                            let label = if w.series { "SERIE" } else { "CINE" };
-                            ui.add_sized(
-                                [59., 30.],
-                                Label::new(
-                                    RichText::new(label)
-                                        .color(if w.series { ACCENT } else { OK })
-                                        .size(11.)
-                                        .strong(),
-                                ),
-                            );
-                            ui.vertical(|ui| {
-                                if ui
-                                    .add(
-                                        Button::new(RichText::new(&w.title).strong())
-                                            .frame(false)
-                                            .truncate(),
-                                    )
-                                    .on_hover_text(&w.title)
-                                    .clicked()
-                                {
-                                    self.current = Some(i)
-                                }
-                                let count: usize = w.seasons.values().map(Vec::len).sum();
-                                muted(
-                                    ui,
-                                    if w.series {
-                                        format!(
-                                            "Temporadas · {}      Archivos · {count}",
-                                            w.seasons.len()
-                                        )
-                                    } else {
-                                        format!("Archivos · {count}")
-                                    },
-                                );
-                            });
-                        },
-                    );
-                }
-            });
+        self.metadata_bar(ui);
+        self.gallery(ui)
     }
     fn rename(&mut self, ui: &mut Ui) {
-        let scan = self.scan.as_ref().unwrap();
         if self.recursive_scan() {
             muted(
                 ui,
@@ -497,6 +521,8 @@ impl Desktop {
             }
             return;
         }
+        self.profiles(ui);
+        let scan = self.scan.as_ref().unwrap();
         let mut changed = false;
         let mut build = false;
         if self.preview.is_none() {
@@ -569,10 +595,20 @@ impl Desktop {
         let mut apply = false;
         if let Some((_, p)) = &self.preview {
             ui.horizontal_wrapped(|ui| {
-                ui.label(format!(
-                    "{} listos   ·   {} conflictos",
-                    p.ready_count, p.conflict_count
-                ));
+                ui.colored_label(OK, format!("{} listos", p.ready_count));
+                ui.colored_label(
+                    if p.conflict_count > 0 {
+                        Color32::LIGHT_RED
+                    } else {
+                        DIM
+                    },
+                    format!("{} conflictos", p.conflict_count),
+                );
+                if p.ready_count == 0 && p.conflict_count == 0 {
+                    muted(ui, "No hay nombres que cambiar");
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
                 if ui.button("Editar reglas y selección").clicked() {
                     changed = true
                 }
@@ -581,6 +617,7 @@ impl Desktop {
                 });
             });
         }
+        let preview_width = ((ui.available_width() - 100.) / 2.).max(60.);
         if let Some((_, preview)) = &self.preview {
             if preview.conflict_count > 0 {
                 if let Some(reason) = preview.items.iter().find_map(|item| {
@@ -595,11 +632,17 @@ impl Desktop {
                 }
             }
             ui.horizontal(|ui| {
-                ui.add_sized(
-                    [ui.available_width() / 2., 22.],
-                    Label::new("Nombre actual"),
-                );
-                ui.label("Nombre nuevo");
+                for heading in ["Nombre actual", "Nombre nuevo"] {
+                    ui.allocate_ui_with_layout(
+                        vec2(preview_width, 22.),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.set_width(preview_width);
+                            ui.label(RichText::new(heading).color(DIM));
+                        },
+                    );
+                }
+                ui.label(RichText::new("Estado").color(DIM));
             });
         }
         ScrollArea::vertical()
@@ -615,11 +658,7 @@ impl Desktop {
                         ui.horizontal(|ui| {
                             let (name, path, width) = if let Some((_, p)) = &self.preview {
                                 let item = &p.items[i];
-                                (
-                                    &item.source_name,
-                                    &item.source_path,
-                                    (ui.available_width() - 36.) / 2.,
-                                )
+                                (&item.source_name, &item.source_path, preview_width)
                             } else {
                                 changed |= ui.checkbox(&mut self.selected[i], "").changed();
                                 let f = &scan.files[i];
@@ -635,20 +674,54 @@ impl Desktop {
                             );
                             if let Some((_, p)) = &self.preview {
                                 let item = &p.items[i];
-                                ui.label("→");
+
                                 let color = match item.status {
                                     renamer::PreviewStatus::Ready => OK,
                                     renamer::PreviewStatus::Unchanged
                                     | renamer::PreviewStatus::Disabled => DIM,
                                     _ => Color32::LIGHT_RED,
                                 };
-                                ui.add_sized(
-                                    [width, 32.],
-                                    Label::new(RichText::new(&item.target_name).color(color))
-                                        .halign(Align::LEFT)
-                                        .truncate(),
-                                )
-                                .on_hover_text(item.message.as_ref().unwrap_or(&item.target_path));
+                                ui.allocate_ui_with_layout(
+                                    vec2(width, 32.),
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        ui.set_width(width);
+                                        ui.add(
+                                            Label::new(
+                                                RichText::new(&item.target_name).color(color),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(
+                                            format!(
+                                                "{}\n{}",
+                                                match item.status {
+                                                    renamer::PreviewStatus::Ready =>
+                                                        "Listo para renombrar",
+                                                    renamer::PreviewStatus::Unchanged =>
+                                                        "Sin cambios",
+                                                    renamer::PreviewStatus::Disabled =>
+                                                        "No seleccionado",
+                                                    _ => "Conflicto",
+                                                },
+                                                item.message.as_ref().unwrap_or(&item.target_path)
+                                            ),
+                                        );
+                                    },
+                                );
+                                ui.add(
+                                    Label::new(
+                                        RichText::new(match item.status {
+                                            renamer::PreviewStatus::Ready => "Listo",
+                                            renamer::PreviewStatus::Unchanged => "Sin cambios",
+                                            renamer::PreviewStatus::Disabled => "Omitido",
+                                            _ => "Conflicto",
+                                        })
+                                        .size(12.)
+                                        .color(color),
+                                    )
+                                    .truncate(),
+                                );
                             }
                         });
                     }
@@ -722,11 +795,48 @@ impl Desktop {
 }
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        theme::background(ctx);
         self.poll(ctx);
+        let animation_time = if self.prefs.motion && !self.smoke {
+            0.14
+        } else {
+            0.
+        };
+        if ctx.style().animation_time != animation_time {
+            ctx.style_mut(|style| style.animation_time = animation_time);
+        }
+        if !self.smoke {
+            self.updater.tick(
+                ctx,
+                self.rx.is_some() || self.confirm.is_some() || self.tools.confirm.is_some(),
+                self.prefs.motion,
+            );
+            self.tool_modal(ctx);
+        }
         if self.smoke && self.rx.is_none() {
             assert!(self.scan.is_some(), "Análisis de prueba interrumpido");
             if self.smoke_frame == 0 {
                 self.tab = 0;
+                self.drives = vec![
+                    Drive {
+                        unavailable: false,
+                        root: "C:\\".into(),
+                        id: "test".into(),
+                        label: "Sistema".into(),
+                        total: 500 << 30,
+                        free: 142 << 30,
+                        network: false,
+                    },
+                    Drive {
+                        unavailable: false,
+                        root: "D:\\".into(),
+                        id: "test2".into(),
+                        label: "Multimedia".into(),
+                        total: 2000 << 30,
+                        free: 812 << 30,
+                        network: false,
+                    },
+                ];
                 let folder =
                     browser::read(self.path.clone().into(), &AtomicBool::new(false)).unwrap();
                 self.browser.opened(folder, true);
@@ -782,7 +892,7 @@ impl eframe::App for Desktop {
         if self.mutating && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose)
         }
-        if !busy && !self.smoke && self.confirm.is_none() {
+        if !busy && !self.smoke && self.confirm.is_none() && self.tools.confirm.is_none() {
             if let Some(path) =
                 ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()))
             {
@@ -797,7 +907,9 @@ impl eframe::App for Desktop {
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     if busy {
-                        ui.spinner();
+                        if self.prefs.motion {
+                            ui.spinner();
+                        }
                         ui.strong(&self.busy);
                         let (n, t) = self.progress;
                         if t > 0 && n <= t {
@@ -812,7 +924,9 @@ impl eframe::App for Desktop {
                         if !self.mutating
                             && (self.busy.starts_with("Leyendo carpeta")
                                 || self.busy.starts_with("Analizando")
-                                || self.busy.starts_with("Comparando"))
+                                || self.busy.starts_with("Comparando")
+                                || self.busy.starts_with("Buscando archivos")
+                                || self.busy.starts_with("Actualizando metadatos"))
                             && ui.button("Cancelar").clicked()
                         {
                             self.cancel.store(true, Ordering::Relaxed)
@@ -825,6 +939,9 @@ impl eframe::App for Desktop {
         let mut nav = |ui: &mut Ui| {
             ui.add_enabled_ui(!busy, |ui| {
                 for (i, t) in TABS.iter().enumerate() {
+                    if !compact && i == 6 {
+                        ui.separator();
+                    }
                     if compact {
                         if ui.add(Button::new(*t).selected(i == self.tab)).clicked() {
                             self.tab = i
@@ -835,15 +952,50 @@ impl eframe::App for Desktop {
                         let active = i == self.tab;
                         let color = if active { Color32::WHITE } else { DIM };
                         let p = ui.painter();
-                        if active || response.hovered() {
-                            p.rect_filled(
-                                rect,
-                                8.,
-                                if active {
-                                    Color32::from_rgb(53, 52, 99)
-                                } else {
-                                    LINE
-                                },
+                        let amt: f32 = if active { 1. } else { 0. };
+                        let hover = theme::transition(
+                            ctx,
+                            response.id.with("hover"),
+                            response.hovered(),
+                            self.prefs.motion && !self.smoke,
+                        );
+                        p.rect_filled(
+                            rect,
+                            12.,
+                            Color32::from_rgba_unmultiplied(
+                                123,
+                                128,
+                                246,
+                                (amt * 65. + hover * 24.
+                                    - if response.is_pointer_button_down_on() {
+                                        12.
+                                    } else {
+                                        0.
+                                    })
+                                .max(0.) as u8,
+                            ),
+                        );
+                        response.widget_info(|| {
+                            WidgetInfo::selected(
+                                WidgetType::SelectableLabel,
+                                response.enabled(),
+                                active,
+                                *t,
+                            )
+                        });
+                        if active || response.has_focus() {
+                            p.rect_stroke(
+                                rect.shrink(1.),
+                                12.,
+                                Stroke::new(
+                                    if response.has_focus() { 2_f32 } else { 1_f32 },
+                                    ACCENT.gamma_multiply(if response.has_focus() {
+                                        1.
+                                    } else {
+                                        0.55
+                                    }),
+                                ),
+                                StrokeKind::Inside,
                             );
                         }
                         let c = rect.left_center() + vec2(20., 0.);
@@ -876,6 +1028,7 @@ impl eframe::App for Desktop {
                                 );
                                 p.line_segment([c + vec2(-1., 8.), c + vec2(8., 8.)], stroke);
                             }
+                            4..=6 => theme::icon(p, i, c, stroke),
                             _ => {
                                 for off in [-3., 3.] {
                                     p.rect_stroke(
@@ -931,7 +1084,11 @@ impl eframe::App for Desktop {
             SidePanel::left("nav")
                 .resizable(false)
                 .exact_width(204.)
-                .frame(Frame::new().fill(CARD).inner_margin(20))
+                .frame(
+                    Frame::new()
+                        .fill(Color32::from_rgb(18, 25, 39))
+                        .inner_margin(20),
+                )
                 .show(ctx, |ui| {
                     ui.add_space(10.);
                     ui.horizontal(|ui| {
@@ -946,8 +1103,8 @@ impl eframe::App for Desktop {
                         ));
                         ui.label(RichText::new("GestorMedia").strong().size(19.));
                     });
-                    muted(ui, "2.0   /   Vista previa");
-                    ui.add_space(24.);
+                    muted(ui, "2.0   /   Beta 1");
+                    ui.add_space(12.);
                     ui.separator();
                     ui.add_space(10.);
                     nav(ui);
@@ -959,18 +1116,18 @@ impl eframe::App for Desktop {
         CentralPanel::default()
             .frame(
                 Frame::new()
-                    .fill(BG)
+                    .fill(Color32::TRANSPARENT)
                     .inner_margin(if compact { 12 } else { 24 }),
             )
             .show(ctx, |ui| {
                 ui.add_enabled_ui(!busy, |ui| {
-                    ui.label(RichText::new(TABS[self.tab]).strong().size(25.));
-                    if let Some(s) = self.scan.as_ref().filter(|_| self.tab != 0) {
+                    ui.label(RichText::new(TABS[self.tab]).strong().size(27.));
+                    if let Some(s) = self.scan.as_ref().filter(|_| matches!(self.tab, 2 | 3 | 5)) {
                         ui.add(Label::new(RichText::new(&s.directory).color(DIM)).truncate())
                             .on_hover_text(&s.directory);
                     }
                     ui.add_space(10.);
-                    if self.tab != 0 && self.scan.is_none() {
+                    if matches!(self.tab, 2 | 3) && self.scan.is_none() {
                         card().show(ui, |ui| {
                             ui.strong("Añade una carpeta de vídeos");
                             muted(ui, "Elige una carpeta en Mis discos o arrástrala aquí.");
@@ -988,7 +1145,10 @@ impl eframe::App for Desktop {
                             .show(ui, |ui| match self.tab {
                                 0 => self.disks(ui),
                                 1 => self.library(ui),
-                                _ => self.duplicates(ui),
+                                3 => self.duplicates(ui),
+                                4 => self.clean_ui(ui),
+                                5 => self.transfer_ui(ui),
+                                _ => self.settings_ui(ui),
                             });
                     }
                 });
@@ -1074,6 +1234,17 @@ fn main() -> eframe::Result {
             style.spacing.interact_size.y = 30.;
             style.spacing.text_edit_width = 220.;
             style.visuals = Visuals::dark();
+            style.visuals.window_corner_radius = CornerRadius::same(14);
+            style.visuals.selection.stroke = Stroke::new(1_f32, ACCENT);
+            for widget in [
+                &mut style.visuals.widgets.noninteractive,
+                &mut style.visuals.widgets.inactive,
+                &mut style.visuals.widgets.hovered,
+                &mut style.visuals.widgets.active,
+                &mut style.visuals.widgets.open,
+            ] {
+                widget.corner_radius = CornerRadius::same(9)
+            }
             style.visuals.panel_fill = CARD;
             style.visuals.window_fill = CARD;
             style.visuals.extreme_bg_color = Color32::from_rgb(27, 33, 46);
@@ -1106,7 +1277,7 @@ fn main() -> eframe::Result {
                     .into_owned();
                 app.scan()
             } else {
-                app.drives();
+                app.init();
             }
             Ok(Box::new(app))
         }),

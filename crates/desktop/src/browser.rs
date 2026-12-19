@@ -203,6 +203,19 @@ impl Browser {
                 tab.skipped
             ),
         );
+        if self.matches.is_empty() {
+            ui.add_space(12.);
+            ui.label(if self.query.is_empty() {
+                "No hay carpetas ni vídeos en esta ubicación."
+            } else {
+                "No se encontraron coincidencias."
+            });
+            if !self.query.is_empty() && ui.button("Limpiar filtro").clicked() {
+                self.query.clear();
+                self.refresh();
+            }
+            return open;
+        }
         let wide = ui.available_width() > 720.;
         let mut click = None;
         let selected = &mut self.selected;
@@ -229,6 +242,22 @@ impl Browser {
                                     rect,
                                     5.,
                                     if *selected == Some(idx) { LINE } else { CARD },
+                                );
+                            }
+                            response.widget_info(|| {
+                                WidgetInfo::selected(
+                                    WidgetType::SelectableLabel,
+                                    response.enabled(),
+                                    *selected == Some(idx),
+                                    &row.name,
+                                )
+                            });
+                            if response.has_focus() {
+                                ui.painter().rect_stroke(
+                                    rect.shrink(1.),
+                                    5.,
+                                    Stroke::new(2_f32, ACCENT),
+                                    StrokeKind::Inside,
                                 );
                             }
                             let c = rect.left_center() + vec2(17., 0.);
@@ -280,6 +309,8 @@ impl Browser {
                             }
                             if row.dir
                                 && (response.double_clicked()
+                                    || response.has_focus()
+                                        && ui.input(|i| i.key_pressed(Key::Enter))
                                     || response.clicked()
                                         && response
                                             .interact_pointer_pos()

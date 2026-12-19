@@ -4,7 +4,7 @@ const {spawn}=require('node:child_process'),fs=require('node:fs'),path=require('
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 (async()=>{
  const profile=fs.mkdtempSync(path.resolve("target","gm-check-"));
- const exe=path.resolve("GestorMedia-1.9.7","GestorMedia.exe");
+ const exe=path.resolve(process.env.GESTORMEDIA_TEST_EXE || 'target/release/gestormedia-app.exe');
  const app=spawn(exe,['--isolated'],{windowsHide:true,env:{...process.env,TEMP:profile,TMP:profile,WEBVIEW2_USER_DATA_FOLDER:path.join(profile,'webview')}});
  try{
  const dir=path.join(profile,"GestorMedia-test-"+app.pid);

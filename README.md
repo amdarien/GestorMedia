@@ -2,7 +2,7 @@
 
 Aplicación de escritorio para Windows que organiza películas, series y novelas almacenadas en discos locales. La interfaz usa React y TypeScript, y el motor de archivos usa Rust, SQLite y Tauri 2.
 
-## Vista previa nativa 2.0.0-alpha.1
+## GestorMedia nativo 2.0.0-beta.1
 
 La versión estable sigue en la raíz del proyecto. La vista previa de Windows x64 se compila aparte desde `crates/desktop` y usa Rust con eframe y egui. Comparte el motor de archivos con la versión estable.
 
@@ -11,11 +11,13 @@ cargo test --locked --manifest-path crates/desktop/Cargo.toml
 cargo build --release --locked --manifest-path crates/desktop/Cargo.toml
 ```
 
-Coloca el ejecutable en una carpeta propia con permisos de escritura. En **Mis discos** puedes explorar carpetas y abrir pestañas desde el menú contextual. **Analizar vídeos** carga la colección de la carpeta actual en memoria. El filtro, el agrupamiento de temporadas y la comparación de duplicados funcionan sin conexión.
+Coloca el ejecutable en una carpeta propia con permisos de escritura. En **Mis discos** puedes explorar carpetas y abrir pestañas desde el menú contextual. **Analizar vídeos** incorpora la carpeta a la biblioteca SQLite. El filtro, el agrupamiento de temporadas y la comparación de duplicados funcionan sin conexión. La beta tiene su propia biblioteca e historial. No importa automáticamente los datos de la versión estable.
+
+En **Configuración** puedes reducir el movimiento, guardar tu clave de TMDB, excluir carpetas de las consultas y comprobar actualizaciones. Sin clave, TVmaze permite identificar series. La búsqueda en línea envía el título o el identificador al proveedor. Las exclusiones de metadatos no afectan a la limpieza. En cada ficha puedes revisar los destinos antes de guardar el NFO y el cartel. La limpieza utiliza cuarentena y permite restaurar los archivos. Los traslados de vídeos conservan la estructura relativa de subcarpetas.
 
 Para renombrar, analiza una sola carpeta y revisa los destinos en la vista previa. La opción **Vincular subtítulos** incluye archivos que comparten el nombre base del vídeo. **Deshacer lote** utiliza el último lote de esta versión nativa. Su historial se guarda en `Datos/Nativo` junto al ejecutable. Las operaciones afectan a archivos reales. Evita usar ambas versiones sobre la misma carpeta al mismo tiempo.
 
-Esta versión experimental todavía no incluye la biblioteca persistente, proveedores externos, perfiles, limpieza, traslados ni actualización automática. No reemplaza la instalación estable.
+Para generar el instalador independiente, copia el ejecutable compilado como `GestorMedia.exe` en una carpeta de entrega externa. Ejecuta `makensis /DBUILD=<ruta-absoluta-de-entrega> crates\desktop\installer.nsi` con NSIS 3. La desinstalación conserva los datos locales.
 
 ## Biblioteca y temporadas
 

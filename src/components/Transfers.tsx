@@ -1,7 +1,8 @@
 import {afterMovement} from "./Shelf";
 import {useState,useEffect} from "react";
 import {invoke} from "@tauri-apps/api/core";
-import {open,confirm} from "@tauri-apps/plugin-dialog";
+import {open} from "@tauri-apps/plugin-dialog";
+import {confirm} from "../confirm";
 import type {Work} from "../catalog";
 import {bytes} from "./Disks";
 

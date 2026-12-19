@@ -1,6 +1,7 @@
 mod catalog;
 mod credentials;
 mod recycle;
+mod updates;
 use gestormedia_core::history::Store;
 use gestormedia_core::modules::{registered_modules, AppModuleInfo};
 use gestormedia_core::renamer::{
@@ -251,6 +252,10 @@ pub fn run() {
             let _ = webview.eval(script);
         })
         .invoke_handler(tauri::generate_handler![
+            updates::update_check,
+            updates::update_download,
+            updates::update_cancel,
+            updates::update_install,
             isolated_report,
             catalog::shelf_sync,
             catalog::renamed_entries,

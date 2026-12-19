@@ -1,3 +1,5 @@
+import {Updates} from "./components/Updates";
+import {Exclusions} from "./components/Exclusions";
 import {MetadataSettings} from "./components/MetadataSettings";
 import {Catalog} from "./components/Catalog";
 import {Disks} from "./components/Disks";
@@ -56,6 +58,7 @@ function loadPreferences() {
 }
 
 export default function App() {
+  const [slot,setSlot]=useState<HTMLElement|null>(null);
   const [prefs, setPrefs] = useState(loadPreferences);
   const [storageError, setStorageError] = useState(false);
   useEffect(()=>{
@@ -86,7 +89,7 @@ export default function App() {
   return (
     <div className={`app-shell ${prefs.compact ? "compact" : ""} ${prefs.icons ? "icons" : ""}`}>
       <Sidebar
-        modules={[{id:"home",name:"Inicio",description:"Actividad",version:"1.9.5",status:"active"},...modules.filter(m => m.status === "active"),...["disks","catalog","clean"].map((id,i)=>({id,name:["Mis discos","Biblioteca","Limpieza"][i],description:"",version:"1.9.5",status:"active" as const})),{id:"library",name:"Inspector",description:"Auditoría e inspector",version:"1.9.5",status:"active"}]}
+        modules={[{id:"home",name:"Inicio",description:"Actividad",version:"1.9.6",status:"active"},...modules.filter(m => m.status === "active"),...["disks","catalog","clean"].map((id,i)=>({id,name:["Mis discos","Biblioteca","Limpieza"][i],description:"",version:"1.9.6",status:"active" as const})),{id:"library",name:"Inspector",description:"Auditoría e inspector",version:"1.9.6",status:"active"}]}
         activeModuleId={activeModuleId}
         onSelectModule={setActiveModuleId}
       />
@@ -103,6 +106,7 @@ export default function App() {
           <header><h1 className="page-title">Configuración</h1>
             <p className="page-subtitle">Los cambios se aplican al instante y se guardan en este equipo.</p></header>
           <MetadataSettings/>
+          <Exclusions/>
           <div className="panel">
             <h2>Interfaz</h2>
             <label>Tema<select aria-label="Tema" value={prefs.theme} onChange={e=>change({...prefs,theme:e.target.value})}>
@@ -122,13 +126,12 @@ export default function App() {
             <label>Archivos por página<select value={prefs.pageSize} onChange={e => change({...prefs,pageSize:Number(e.target.value)})}>
               {[25,50,100].map(n => <option key={n}>{n}</option>)}</select></label>
           </div>
-          <div className="panel"><h2>Actualizaciones</h2>
-            <p className="page-subtitle">Versión local 1.9.5 · Al abrir GestorMedia se buscan versiones firmadas. Tú decides si quieres descargar e instalar cada actualización.</p>
-          </div>
+          <div ref={setSlot}/>
           {storageError && <p role="alert">Los ajustes solo se conservarán durante esta sesión.</p>}
           <div className="topbar"><button className="btn" onClick={() => change(defaults)}>Restablecer ajustes</button>
-            <span className="page-subtitle">GestorMedia 1.9.5</span></div>
+            <span className="page-subtitle">GestorMedia 1.9.6</span></div>
         </section>}
+        <Updates settings={slot}/>
       </main>
     </div>
   );

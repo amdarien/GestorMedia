@@ -1,11 +1,11 @@
 import type {ScannedFile} from "./types/media";
 import {invoke} from "@tauri-apps/api/core";
-import {video,groupFiles,subtitles,seriesInfo} from "./library";
+import {video,groupFiles,subtitles,seriesInfo,movieTitle,stripOrder} from "./library";
 
 export type Entry={pending?:boolean;file:ScannedFile;nfo:string|null};
 export type Snapshot={count:number;changed:number;pending:number;root:string;id:string;online:boolean;entries:Entry[];warnings:string[];updated:number};
 export type Meta={original?:string;title:string;year:string;genre:string;cast:string;director:string;plot:string;imdb:string;poster:string;source:string;rating?:number;votes?:string;expected?:number[];future?:number[];link?:string;category?:string;collection?:string;country?:string;language?:string;date?:string};
-export type Work={key:string;series:boolean;meta:Meta;copies:{single:boolean;extras:ScannedFile[];subs:string[];audio:string[];codec:string;height:number;seconds:number;f:ScannedFile;online:boolean;pending?:boolean;episode?:string;root:string}[]};
+export type Work={localOnly?:boolean;key:string;series:boolean;meta:Meta;copies:{single:boolean;extras:ScannedFile[];subs:string[];audio:string[];codec:string;height:number;seconds:number;f:ScannedFile;online:boolean;pending?:boolean;episode?:string;root:string}[]};
 export type Tech={height:number;seconds:number;audio:string[];codec:string|null};
 export type Saved={tech?:Tech}&{info?:Meta;favorite?:boolean;watched?:boolean};
 export const blank:Meta={title:"",year:"",genre:"",cast:"",director:"",plot:"",imdb:"",poster:"",source:"Local"};
@@ -30,7 +30,9 @@ export async function inventory(){
  }
  return result
 }
+import {excluded,exclusions} from "./exclusions";
 export function buildCatalog(scans:Snapshot[]){
+ const rules=typeof window==="undefined"?["Animados"]:exclusions();
  const cache=new Map<string,Partial<Meta>>();
  function read(nfo?:string){if(!nfo)return {};if(!cache.has(nfo))cache.set(nfo,parseNfo(nfo));return cache.get(nfo)!}
  const works=new Map<string,Work>(),nfos=new Map<string,string>(),seen=new Set<string>();
@@ -49,17 +51,20 @@ export function buildCatalog(scans:Snapshot[]){
  const local=nfos.get(s.id+'|'+dir+"/"+f.stem.toLowerCase());
  const common=series?(nfos.get(s.id+'|'+dir+"/tvshow")||(show?.nested?nfos.get(s.id+'|'+up+"/tvshow"):undefined)):nfos.get(s.id+'|'+dir+"/movie");
  const info=read((series?common:(local||common))||"");
+ const name=show?.name||movieTitle(f.stem);
+ const title=series&&info.title?stripOrder(info.title):info.title||name;
  const year=info.year||(show?show.year:f.stem.match(/\b(?:19|20)\d{2}\b/)?.[0]||"");
- const name=show?.name||f.detected.name.replace(/\s+(?:480p|720p|1080p|2160p|4k|bluray|web-dl|x26[45])\b.*$/i,"").replace(/(?:\s+[\[(]?|[\[(])(?:19|20)\d\d[\])]?\s*$/,"").replace(/\s+(?:480p|720p|1080p|2160p|4k|bluray|web-dl|x26[45])\b.*$/i,"").trim()||f.stem;
+ const localOnly=excluded(f.parentDir,rules);
  const key=JSON.stringify([series,name.toLowerCase(),show?show.year:f.stem.match(/\b(?:19|20)\d{2}\b/)?.[0]||""]);
- if(!works.has(key)) works.set(key,{key,series,meta:{...blank,...info,title:info.title||name,year},copies:[]});
+ if(!works.has(key)) works.set(key,{key,series,meta:{...blank,...info,title,year},copies:[]});
  const w=works.get(key)!;
- if(info.source)w.meta={...w.meta,...info,title:info.title||name,year};
+ if(localOnly)w.localOnly=true;
+ if(info.source)w.meta={...w.meta,...info,title,year};
  const extras=links.get(f.fullPath)||[];
  const subs=extras.filter(v=>subtitles.includes(v.extension.toLowerCase())).map(v=>v.stem.slice(f.stem.length+1).split(".")[0].toLowerCase()||"Sin idioma");
  const h=Number(f.stem.match(/\b(480|576|720|1080|1440|2160|4320)p\b/i)?.[1]||0);
  const tracks=readTrack(local);
- w.copies.push({single:siblings.get(f.parentDir)===1,extras,subs,audio:tracks.audio,codec:tracks.codec||f.stem.match(/\b(x26[45]|AV1|HEVC|H[.]?26[45])\b/i)?.[0]?.toUpperCase()||"",height:tracks.height||h,seconds:0,f:show?{...f,detected:{name,episode:show.episode,season:show.season}}:f,online:s.online&&!pending,pending,episode:series?read(local).title||show?.subtitle:undefined,root:s.root});
+ w.copies.push({single:siblings.get(f.parentDir)===1,extras,subs,audio:tracks.audio,codec:tracks.codec||f.stem.match(/\b(x26[45]|AV1|HEVC|H[.]?26[45])\b/i)?.[0]?.toUpperCase()||"",height:tracks.height||h,seconds:0,f:{...f,detected:{name,episode:show?.episode??null,season:show?.season??null}},online:s.online&&!pending,pending,episode:series?read(local).title||show?.subtitle:undefined,root:s.root});
  }
  }
  return [...works.values()];

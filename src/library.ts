@@ -39,29 +39,45 @@ export function groupFiles(files:ScannedFile[]) {
 
 // Keep this independent of the number of files in the scan. The rename path
 // may supply just one episode while the library supplies the entire season.
-const seasonFolder=/^(?:(.+?)[\s._–-]+)?(?:temporada|temp|season|t|s)[\s._-]*(\d{1,3})$/i;
+const seasonFolder=/^(?:(.+?)[\s._–-]+)?(?:[\[(]?(?:temporada|temp|season|t|s)[\s._-]*(\d{1,3})|(\d{1,3})[ªºa.]?\s*(?:temporada|season))[\])]?$/i;
 const episodeMarker=/(?:^|[\s._\-(\[])(?:s(\d{1,2})[\s._-]*e|t(\d{1,2})[\s._-]*c|(\d{1,2})\s*x\s*|(?:cap(?:ítulo|itulo)?|ep(?:isodio)?|episode)[\s._-]*)(\d{1,4})(?:-e\d+)?(?=$|[\s._\-\])])/i;
 const tidy=(s:string)=>s.replace(/[._]+/g," ").replace(/^[\s\[\]()–-]+|[\s\[\]()–-]+$/g,"").replace(/\s+/g," ");
 const foldTitle=(s:string)=>tidy(s).normalize("NFD").replace(/\p{M}/gu,"").toLowerCase();
 
+export const stripOrder=(v:string)=>tidy(v).replace(/^0\d{1,3}[\s–-]+(?=\p{L})/u,"");
+const cleanTag=(v:string)=>tidy(v.replace(/[\s._-]+[\[(]?(?:480p|720p|1080p|2160p|4k|blu-?ray|web-dl|hdtv|x26[45]|hd\b).*/i,""));
+const movieRoot=/^(?:peliculas?|movies?|films?|cine)(?:\s|$)/;
+const generic=/^(?:[a-z]:|series?|tv|tv shows|novelas?|videos?|descargas|downloads|media|temporadas?|copias|episodes?|capitulos?|\d+)$/;
+export function movieTitle(stem:string){
+ const clean=cleanTag(stem);
+ return tidy(clean.replace(/[\s._-]+[\[(]?(?:19|20)\d{2}[\])]?$/,""))||clean||stem
+}
 export function seriesInfo(f:ScannedFile){
- const marker=episodeMarker.exec(f.stem);
- const episode=f.detected.episode??(marker?Number(marker[4]):null);
- if(episode===null)return null;
  const parts=f.parentDir.split(/[\\/]/).filter(Boolean);
- const parent=parts[parts.length-1]||"";
+ const parent=cleanTag(parts.pop()||"");
  const folder=seasonFolder.exec(parent);
- const dir=tidy(folder?(folder[1]||parts[parts.length-2]||""):parent);
- const named=dir&&!/^(?:[a-z]:|series?|tv|tv shows|novelas?|videos?|descargas|downloads|media|temporadas?|copias|episodes?|cap[ií]tulos?|\d+)$/i.test(dir);
- const prefix=marker?tidy(f.stem.slice(0,marker.index)):"";
- const before=tidy(seasonFolder.exec(prefix)?.[1]||prefix);
+ const ancestor=cleanTag(parts[parts.length-1]||"");
+ const marker=episodeMarker.exec(f.stem);
+ const numbered=/^(?:T(\d{1,3})[- ._]*C|(\d{1,3})-)(\d{1,4})\s*-\s*(.+)$/i.exec(f.stem);
+ const bracketYear=/[\[(](?:19|20)\d{2}[\])]/.test(f.stem);
+ if(!marker&&!folder&&!numbered&&(bracketYear||[...parts,parent].some(v=>movieRoot.test(foldTitle(v)))))return null;
+ const episode=marker?Number(marker[4]):numbered?Number(numbered[3]):f.detected.episode;
+ if(episode==null)return null;
+ const dir=stripOrder(folder?(folder[1]||ancestor):parent);
+ const named=dir&&!generic.test(foldTitle(dir))&&!movieRoot.test(foldTitle(dir));
+ const prefix=marker?cleanTag(f.stem.slice(0,marker.index)):"";
+ const prefixSeason=seasonFolder.exec(prefix);
+ const before=stripOrder(prefixSeason?.[1]||prefix);
  const suffix=marker?tidy(f.stem.slice(marker.index+marker[0].length)):"";
- const same=before&&foldTitle(before)===foldTitle(dir);
+ const detected=stripOrder(cleanTag(numbered?.[4]||f.detected.name));
+ const base=before||detected;
+ const same=base&&foldTitle(base)===foldTitle(dir);
  const useFolder=named&&(folder||(!before&&!!marker)||same||/^\d+$/.test(f.stem));
- const title=useFolder?dir:before||f.detected.name||suffix||dir||f.stem;
- const season=f.detected.season??Number(marker?.[1]??marker?.[2]??marker?.[3]??folder?.[2]??1);
+ const rawTitle=useFolder?dir:base||suffix||dir||f.stem;
+ const title=stripOrder(seasonFolder.exec(rawTitle)?.[1]||rawTitle);
+ const season=Number(marker?.[1]??marker?.[2]??marker?.[3]??numbered?.[1]??numbered?.[2]??folder?.[2]??folder?.[3]??prefixSeason?.[2]??prefixSeason?.[3]??f.detected.season??1);
  const year=title.match(/\b(?:19|20)\d{2}\b/)?.[0]||"";
- const name=title.replace(/\s*[\[(](?:19|20)\d{2}[\])]$/,"").trim()||title;
+ const name=movieTitle(title);
  return {name,year,season,episode,nested:!!folder&&!folder[1],subtitle:suffix&&foldTitle(suffix)!==foldTitle(name)?suffix:undefined};
 }
 
@@ -71,7 +87,7 @@ export function audit(files:ScannedFile[]) {
     const show=seriesInfo(f);
     if(!show)continue;
     const {name,season,episode}=show;
-    const label=name+" · "+(season===null?"Sin temporada":"Temporada "+season);
+    const label=name+" · "+(season===0?"Especiales":"Temporada "+season);
     if(!groups.has(label)) groups.set(label,new Map());
     const counts=groups.get(label)!;
     for(let n=episode;n<=(f.episodeEnd??episode);n++)counts.set(n,(counts.get(n)??0)+1);

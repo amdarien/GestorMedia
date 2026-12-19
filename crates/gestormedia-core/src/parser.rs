@@ -184,6 +184,31 @@ pub fn parse_media_filename(path: &Path) -> ParsedMediaInfo {
         };
     }
 
+    // A movie title may itself be a number. Check explicit years and
+    // movie collections before treating bare numbers as episode indices.
+    static YEAR: OnceLock<Regex> = OnceLock::new();
+    static MOVIES: OnceLock<Regex> = OnceLock::new();
+    let year = YEAR.get_or_init(|| {
+        Regex::new(r"(?:^|[\s._-])[\[(]((?:19|20)\d{2})[\])](?:$|[\s._-])").unwrap()
+    });
+    let movies = MOVIES.get_or_init(|| {
+        Regex::new(r"(?i)^(?:pel[ií]culas?|movies?|cine|films?)(?:$|[\s._-])").unwrap()
+    });
+    if folder_season.is_none()
+        && (year.is_match(stem)
+            || path
+                .ancestors()
+                .skip(1)
+                .filter_map(|p| p.file_name()?.to_str())
+                .any(|n| movies.is_match(n)))
+    {
+        return ParsedMediaInfo {
+            season: None,
+            episode: None,
+            name: clean_title_text(stem),
+        };
+    }
+
     // 4. Only digits (e.g. `01.mpg`)
     if let Some(caps) = re_only_number().captures(stem) {
         let episode = caps.get(1).and_then(|m| m.as_str().parse::<u32>().ok());
@@ -335,6 +360,22 @@ mod tests {
                 (Some(2), Some(3), "Alicia")
             );
         }
+    }
+
+    #[test]
+    fn numeric_movie_titles_are_not_episode_numbers() {
+        for file in [
+            "Películas por actores/Actor/211 [2018].mpg",
+            "Cine/Actor/211.mkv",
+            "Colección/1917 (2019).mp4",
+            "Movies/Rocky 2.mp4",
+        ] {
+            assert_eq!(parse_media_filename(Path::new(file)).episode, None);
+        }
+        assert_eq!(
+            parse_media_filename(Path::new("Cine/Serie/S01E03.mkv")).episode,
+            Some(3)
+        );
     }
 
     #[test]

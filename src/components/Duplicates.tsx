@@ -1,7 +1,8 @@
 import {afterMovement} from "./Shelf";
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { open, confirm } from "@tauri-apps/plugin-dialog";
+import {open} from "@tauri-apps/plugin-dialog";
+import {confirm} from "../confirm";
 import { CopyCheck, FolderOpen, Search } from "lucide-react";
 
 type Report = {warnings:string[]; scanned: number; groups: {bytes: number; paths: string[]}[]};
@@ -60,7 +61,7 @@ export function Duplicates() {
   return <section className="renamer-layout" inert={moving}>
     <header>
       <h1 className="page-title">Buscador de duplicados</h1>
-      <p className="page-subtitle">Compara el contenido completo de vídeos del mismo tamaño. El análisis solo lee archivos. Puedes apartar copias verificadas sin borrarlas.</p>
+      <p className="page-subtitle">Compara el contenido completo de vídeos del mismo tamaño. Selecciona las carpetas y analiza sus vídeos.</p>
     </header>
     <div className="panel">
       <div className="topbar">
@@ -70,8 +71,8 @@ export function Duplicates() {
         {busy ? <button className="btn" onClick={() => invoke("cancel_duplicates")}>Cancelar</button> :
           <button className="btn btn-primary" disabled={!directories.length} onClick={run}><Search size={16}/> Analizar vídeos</button>}
       </div>
-      <p className="page-subtitle">La cuarentena mueve una copia a .GestorMedia-Cuarentena junto al archivo. No libera espacio. Después de cerrar, usa Deshacer lote en Renombrador en orden inverso.</p>
-      {directories.map(d=><div className="topbar" key={d}><p className="dup-path">{d}</p>
+      <details className="quarantine-help"><summary>Cómo recuperar una copia</summary><p className="page-subtitle">La cuarentena mueve una copia a .GestorMedia-Cuarentena junto al archivo. No libera espacio. Después de cerrar, usa Deshacer lote en Renombrador en orden inverso.</p></details>
+      {directories.map(d=><div className="topbar dup-row" key={d}><p className="dup-path">{d}</p>
         <button className="btn" disabled={busy} onClick={()=>{setDirectories(ds=>ds.filter(p=>p!==d));setReport(null)}}>Quitar</button></div>)}
     </div>
     {moving && <p>Verificando archivos…</p>}
@@ -85,7 +86,7 @@ export function Duplicates() {
       </div>
       {report.groups.slice(0,limit).map((g,i) => <article className="panel" key={i}>
         <strong>Grupo {i+1} · {g.paths.length} archivos idénticos · {size(g.bytes)} cada uno</strong>
-        {g.paths.map((path,i) => <div className="topbar" key={path}><p className="dup-path">{path}</p>
+        {g.paths.map((path,i) => <div className="topbar dup-row" key={path}><p className="dup-path">{path}</p>
           <button className="btn" onClick={()=>move(path,g.paths[i===0?1:0])}>Mover a cuarentena</button></div>)}
       </article>)}
       {report.groups.length > limit && <button className="btn" onClick={() => setLimit(limit + 40)}>Mostrar más</button>}

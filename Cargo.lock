@@ -1189,7 +1189,7 @@ dependencies = [
 
 [[package]]
 name = "gestormedia-app"
-version = "1.9.5"
+version = "1.9.6"
 dependencies = [
  "fluxair-update",
  "gestormedia-core",
@@ -1204,7 +1204,7 @@ dependencies = [
 
 [[package]]
 name = "gestormedia-core"
-version = "1.9.5"
+version = "1.9.6"
 dependencies = [
  "base64 0.23.1",
  "flate2",

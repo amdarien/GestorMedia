@@ -10,6 +10,7 @@ p.on('pageerror',err=>console.error(err));
 await p.route('http://localhost/**',r=>r.fulfill({path:'dist/'+(new URL(r.request().url()).pathname.slice(1)||'index.html')}));
 await p.exposeFunction('bridge',(cmd,args)=>new Promise(res=>{q.push(res);proc.stdin.write(JSON.stringify({cmd,...args})+'\n')}));
 await p.addInitScript(()=>{
+new MutationObserver(()=>document.querySelector('dialog.app-dialog[open] #action-title')?.closest('dialog')?.querySelector('footer button:last-child')?.click()).observe(document,{childList:true,subtree:true});
 let token="";window.syncCalls=0;
 window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'main'},currentWebview:{label:'main'}},transformCallback:()=>1,unregisterCallback:()=>{},invoke:async(cmd,args)=>{
 if(cmd==="shelf_sync"||cmd==="inventory_page")window.syncCalls++;
@@ -18,7 +19,8 @@ if(cmd==="scan_media_folder"&&window.mixed){
  const data=await window.bridge(cmd,args);data.folderName="La ley de Alicia";
  data.files.forEach((f,i)=>{f.detected.name=i%2?"Law Alice":"La ley de Alicia"});return data
 }
-if(cmd.includes('dialog|message'))return args.message.startsWith("Mover a cuarentena ·")?"Mover a cuarentena":args.message.startsWith("Restaurar ·")?"Restaurar":args.message.includes('.GestorMedia-Cuarentena')?'Mover':args.message.includes('restaurar')?'Deshacer':'Renombrar';
+if(cmd==='update_check')return window.fakeVersion||null;
+if(cmd==='update_download'){args.progress.onmessage([50,100]);await new Promise(r=>window.finishDownload=r);args.progress.onmessage([100,100]);return}
 if(cmd.includes('dialog|open'))return 'Costa Norte';
 if(cmd.includes('plugin:'))return 1;
 return window.bridge(cmd,args)
@@ -42,6 +44,7 @@ await p.getByLabel("cap · dígitos").selectOption("3");
 assert.equal(await pattern.inputValue(),'{temp}-{cap:3}-{nombre}.{ext}');
 await p.getByLabel("cap · dígitos").selectOption("2");
 await p.getByText("Editar parámetros y separadores").click();
+await p.getByText('Ajustes de texto',{exact:true}).click();
 await p.getByPlaceholder('Añadir prefijo').fill('HD ');
 await p.getByText('Mis perfiles',{exact:false}).click();
 await p.getByPlaceholder('Nombre del perfil').fill('Series');
@@ -55,7 +58,7 @@ await p.locator('.file-orig').first().getByText(/HD /).waitFor();
 await btn(/Historial de lotes/).click();
 await p.locator('dialog summary').click();
 await p.locator('dialog p').first().waitFor();
-await p.locator('dialog button').click();
+await p.locator('dialog[open] button').click();
 await btn(/Deshacer lote \(1\)/).click();
 await p.getByText(/Se restauraron 3/).waitFor();
 await btn("Inspector").click();
@@ -108,8 +111,20 @@ assert.equal(await p.getByLabel('Archivos por página').inputValue(),'25');
 assert.equal(await p.getByLabel("Tema",{exact:true}).inputValue(),"light");
 await btn('Inicio').click();
 await p.getByText("Actividad reciente").waitFor();
+await p.screenshot({path:"target/start196.png"});
 await btn('Configuración').click();
 await btn('Restablecer ajustes').click();
+await p.evaluate(()=>window.fakeVersion='9.0.0');
+await btn('Buscar actualizaciones').click();
+await btn(/^Descargar$/).click();
+await p.getByText(/50 %/).waitFor();
+assert.equal(await p.locator('.update-dialog progress').evaluate(e=>e.position),0.5);
+await p.screenshot({path:"target/download196.png"});
+await p.evaluate(()=>window.finishDownload());
+await btn('Instalar ahora').waitFor();
+await btn('Más tarde').click();
+await p.getByLabel("Nombre o ruta de la carpeta").fill("Costa Norte");
+await btn("Añadir exclusión").click();
 assert.equal(await p.evaluate(()=>getComputedStyle(document.querySelector('h1')).userSelect),'none');
 await p.evaluate(()=>{
   localStorage.removeItem('gestormedia.rules.v2');
@@ -125,6 +140,12 @@ await btn('Todos los discos locales').click();
 await btn('Actualizar inventario (1)').click();
 await p.getByText(/archivos leídos/).waitFor();
 await btn('Ver catálogo').click();
+await p.locator('.tile').filter({hasText:'Solo local'}).first().waitFor();
+await btn("Actualizar metadatos").click();
+await p.getByText(/1 solo local/).waitFor();
+await btn("Configuración").click();
+await btn("Quitar exclusión Costa Norte").click();
+await btn("Biblioteca").click();
 await p.getByText("Propiedades técnicas").click();
 await btn("Analizar propiedades").click();
 await p.getByText("3 vídeos analizados · 0 omitidos").waitFor();
@@ -179,7 +200,7 @@ await btn('Guardar archivos').click();
 await p.locator('.shelf-export').getByText(/Ficha guardada en/).waitFor();
 await p.getByText('Archivos de la serie',{exact:true}).click();
 await p.locator('dialog summary').filter({hasText:"Organizar por temporada"}).click();
-await p.locator('dialog button').filter({hasText:/Revisar /}).click();
+await p.locator('dialog[open] button').filter({hasText:/Revisar /}).click();
 assert(await p.getByLabel('Organizar por temporada').isChecked());
 const callsBeforeRename=await p.evaluate(()=>window.syncCalls);
 await p.locator(".file-target").first().getByText(/Temporada 01/).waitFor();

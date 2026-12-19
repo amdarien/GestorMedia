@@ -3,7 +3,8 @@ import {Transfers} from "./Transfers";
 import {listen} from "@tauri-apps/api/event";
 import {useEffect,useState,useRef} from "react";
 import {invoke} from "@tauri-apps/api/core";
-import {open,confirm} from "@tauri-apps/plugin-dialog";
+import {open} from "@tauri-apps/plugin-dialog";
+import {confirm} from "../confirm";
 import {HardDrive,FolderPlus,RefreshCw,ShieldCheck} from "lucide-react";
 import {video,associated} from "../library";
 import {buildCatalog,type Snapshot,type Saved} from "../catalog";
@@ -116,6 +117,7 @@ export function Disks({mode,go}:{mode:string;go:(id:string)=>void}){
   <p className="page-subtitle">{cleaning?"Revisa la selección antes de apartar archivos.":"Elige dónde buscar vídeos, subtítulos y metadatos locales."}</p></div>
   {cleaning?<button disabled={!!working} className="btn" onClick={()=>{reset();setInBin(!inBin)}}>{inBin?"Volver a buscar":"Cuarentena ("+bin.length+")"}</button>:<button className="btn" onClick={()=>go("catalog")}>Ver catálogo</button>}</header>
   {(!cleaning||!inBin)&&<fieldset className="panel sources" disabled={!!working}>
+    <h2>Ubicaciones</h2>
     <div className="topbar"><button className="btn" onClick={()=>choose(locals)}>Todos los discos locales</button>
     <button className="btn" onClick={browse}><FolderPlus size={16}/>Añadir carpeta</button>
     <button className="btn" onClick={()=>choose([])}>Desmarcar</button>

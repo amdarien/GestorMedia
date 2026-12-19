@@ -62,6 +62,12 @@ La prueba de escritorio utiliza Microsoft Edge y archivos de muestra temporales.
 
 ## Rendimiento del renombrador
 
+En 1.9.6, Biblioteca reúne las temporadas en la ficha de la serie. Abre una temporada para consultar los capítulos. La vista normaliza prefijos de orden como «001» y distingue títulos numéricos en carpetas de películas. Para revisar el inventario existente, abre Mis discos y selecciona Actualizar inventario.
+
+En Configuración → Exclusiones de metadatos puedes añadir un nombre en todos los discos o elegir una ruta con sus subcarpetas. «Animados» viene incluido de inicio. Si alguna copia pertenece a una carpeta excluida, la ficha completa permanece en modo «Solo local». Puedes editarla sin consultas externas. La exclusión se aplica a los proveedores y a la descarga de carátulas, y no protege contra la limpieza de archivos.
+
+Las actualizaciones se anuncian en la aplicación. La ventana indica el progreso de descarga y permite cancelar, reintentar e instalar después de la verificación. También puedes comprobar la versión desde Configuración.
+
 Desde la versión 1.9.5, aplicar un lote deja el historial anterior en SQLite. Deshacer consulta solo el último lote y el historial se abre en páginas de 20. Para reproducir la comparación con 1.000 lotes de prueba, ejecuta
 
 ```powershell
@@ -75,7 +81,7 @@ El código fuente se publica en la rama `main` de GestorMedia. El instalador y e
 Para los responsables de publicación, se requiere PowerShell 7.3 o posterior, una copia privada de trabajo de la web, acceso a ambos repositorios y el perfil de firma configurado en Windows. Tras revisar y confirmar el código en un commit, compilar y probar la versión, usa el siguiente comando desde la copia limpia de GestorMedia. Sustituye las rutas y la versión por las de la entrega.
 
 ```powershell
-./tools/Publish-Release.ps1 -Website ../webfluxairenterprise -Installer ../releases/GestorMedia-1.9.5-Instalador.exe
+./tools/Publish-Release.ps1 -Website ../webfluxairenterprise -Installer ../releases/GestorMedia-1.9.6-Instalador.exe
 ```
 
 El script publica el commit revisado, ejecuta la firma local del catálogo, comprueba las versiones, sube los dos archivos de la entrega a la web y verifica la descarga pública. No incluyas material privado de firma en ninguno de los repositorios.

@@ -5,7 +5,8 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { BatchTools } from "./BatchTools";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { open, confirm } from "@tauri-apps/plugin-dialog";
+import {open} from "@tauri-apps/plugin-dialog";
+import {confirm} from "../../confirm";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -450,7 +451,8 @@ export function RenamerModule({active: visible, pageSize}: {active: boolean; pag
       )}
 
       {/* Folder Picker Bar */}
-      <div className="panel folder-bar">
+      <section className="panel origin"><h2>Carpeta de origen</h2>
+      <div className="folder-bar">
         <button
           type="button"
           className="btn btn-primary"
@@ -510,9 +512,11 @@ export function RenamerModule({active: visible, pageSize}: {active: boolean; pag
       </div>
       {organize && <small>Se creará una subcarpeta por temporada en cada carpeta de origen. Deshacer conserva las carpetas vacías.</small>}
       {sync && <small>Incluye subtítulos, imágenes y NFO con el mismo nombre base. Se conserva el idioma. {groups.unmatched.length} sin pareja se excluyen.</small>}
+      </section>
       {!!scanResult?.warnings.length && <details className="panel"><summary>{scanResult.warnings.length} avisos de lectura</summary>{scanResult.warnings.map((w,i)=><p className="dup-path" key={i}>{w}</p>)}</details>}
       {/* Template & Parameters Panel */}
       <div className="panel">
+        <h2>Reglas de nombre</h2>
         <div className="controls-grid">
           <div className="field col-4">
             <label>Preset rápido</label>
@@ -606,6 +610,10 @@ export function RenamerModule({active: visible, pageSize}: {active: boolean; pag
             </select>
           </div>
 
+        </div>
+        <details className="text-options">
+          <summary>Ajustes de texto{(prefix||suffix||findText)?" · activos":""}</summary>
+          <div className="text-fields">
           <div className="field col-3">
             <label>Buscar → Reemplazar (opcional)</label>
             <div style={{ display: "flex", gap: 6 }}>
@@ -623,11 +631,13 @@ export function RenamerModule({active: visible, pageSize}: {active: boolean; pag
               />
             </div>
           </div>
-        </div>
 
-        <div className="tokens-row">
           <input className="affix" aria-label="Prefijo" placeholder="Añadir prefijo" value={prefix} onChange={e => setPrefix(e.target.value)} />
           <input className="affix" aria-label="Sufijo" placeholder="Añadir sufijo" value={suffix} onChange={e => setSuffix(e.target.value)} />
+
+          </div>
+        </details>
+        <div className="tokens-row">
           <div className="token-group" role="group" aria-label="Insertar parámetro">
             {AVAILABLE_TOKENS.map(([key, label]) => (
               <button key={key} type="button" className="token-pill"

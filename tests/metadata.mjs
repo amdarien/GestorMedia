@@ -22,6 +22,17 @@ try{
  assert.equal(show.copies.length,6);
  assert.equal(show.copies[0].episode,"Historia 1");
  assert.deepEqual(audit(episodes.map(e=>e.file)),[{label:"Puerto Sur · Temporada 1",gaps:[],repeated:[],count:6}]);
+ const seasons=works(Array.from({length:8},(_,i)=>make(i%2?"Series/Los hombres de Paco/Temporada "+(i+1):"Series/Los hombres de Paco T"+(i+1),(i+1)+"x01",1)));
+ assert.equal(seasons.length,1);
+ assert.equal(seasons[0].meta.title,"Los hombres de Paco");
+ assert.deepEqual(seasons[0].copies.map(c=>c.f.detected.season),[1,2,3,4,5,6,7,8]);
+ assert.equal(works([make("Series/001 Escobar el patron del mal","001 Escobar el patron del mal",1)])[0].meta.title,"Escobar el patron del mal");
+ const film211=works([make("Peliculas X Actores/Actor","211 [2018]",211)])[0];
+ assert.equal(film211.series,false);
+ assert.equal(film211.meta.title,"211");
+ const {excluded}=await server.ssrLoadModule("/src/exclusions.ts");
+ assert.ok(excluded("Videos/ANIMADOS/Extras",["Animados"]));
+ assert.ok(!excluded("Videos/Animados antiguos",["Animados"]));
  const more=works([...episodes,make("Series/Puerto Sur/Temporada 2","S02E01 - Regreso",1,2),make("Series/Puerto Sur/T1","1x1 - Otra copia",1),make("Series/Valle Verde T1","1x1 - Inicio",1)]);
  assert.equal(more.length,2);
  assert.equal(more[0].copies.length,8);

@@ -1,6 +1,6 @@
 [package]
 name = "gestormedia-app"
-version = "1.9.5"
+version = "1.9.6"
 description = "GestorMedia Desktop App"
 authors = ["GestorMedia"]
 edition = "2021"

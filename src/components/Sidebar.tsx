@@ -54,14 +54,14 @@ export function Sidebar({
       </div>
 
       <div>
-        <div className="sidebar-section-label">Módulos</div>
+        {[["Colección","home","catalog","disks"],["Herramientas","renamer","duplicates","clean","library"]].map(([label,...ids])=><section key={label}><div className="sidebar-section-label">{label}</div>
         <nav className="module-list">
-          {modules.map((mod) => {
+          {modules.filter(m=>ids.includes(m.id)).sort((a,b)=>ids.indexOf(a.id)-ids.indexOf(b.id)).map((mod) => {
             const isActive = mod.id === activeModuleId;
             return (
               <button
                 key={mod.id}
-                title={mod.name}
+                aria-current={isActive?"page":undefined} title={mod.name}
                 aria-label={mod.name}
                 type="button"
                 className={`module-btn ${isActive ? "active" : ""}`}
@@ -77,7 +77,7 @@ export function Sidebar({
               </button>
             );
           })}
-        </nav>
+        </nav></section>)}
       </div>
 
       <button type="button" title="Configuración" aria-label="Configuración"

@@ -13,7 +13,7 @@ const parts=(s:string)=>s.split(",").map(v=>v.trim()).filter(Boolean);
 function Cover({work:w,posters}:{work:Work;posters:boolean}){
  const [image,setImage]=useState("");
  const [broken,setBroken]=useState("");
- const target=w.meta.poster;
+ const target=w.localOnly?"":w.meta.poster;
  const [revision,setRevision]=useState(0);
  const host=useRef<HTMLDivElement>(null);
  const [near,setNear]=useState(false);
@@ -77,7 +77,7 @@ export function Catalog({go}:{go:(id:string)=>void}){
  }),meta:saved[w.key]?.info||w.meta})),[works,saved]);
  const w=all.find(v=>v.key===id);
  const opts=useMemo(()=>{const unique=(v:string[])=>[...new Set(v.filter(Boolean))].sort((a,b)=>a.localeCompare(b,"es"));
- return {type:["Película","Serie","Novela"],genre:unique(all.flatMap(v=>parts(v.meta.genre))),actor:unique(all.flatMap(v=>parts(v.meta.cast))),year:unique(all.map(v=>v.meta.year)).reverse(),root:unique(all.flatMap(v=>v.copies.map(c=>c.root))),state:["Disponibles","Desconectados","Favoritos","Vistos","Pendientes","Sin identificar"],sort:["Título","Año","Nota IMDb","Tamaño","Duración","Modificación"],
+ return {type:["Película","Serie","Novela"],genre:unique(all.flatMap(v=>parts(v.meta.genre))),actor:unique(all.flatMap(v=>parts(v.meta.cast))),year:unique(all.map(v=>v.meta.year)).reverse(),root:unique(all.flatMap(v=>v.copies.map(c=>c.root))),state:["Disponibles","Desconectados","Favoritos","Vistos","Pendientes","Sin identificar","Solo locales"],sort:["Título","Año","Nota IMDb","Tamaño","Duración","Modificación"],
  director:unique(all.flatMap(v=>parts(v.meta.director))),collection:unique(all.map(v=>v.meta.collection||"")),country:unique(all.flatMap(v=>parts(v.meta.country||""))),language:unique(all.map(v=>v.meta.language||"")),source:unique(all.map(v=>v.meta.source)),audio:unique(all.flatMap(v=>v.copies.flatMap(c=>c.audio))),sub:unique(all.flatMap(v=>v.copies.flatMap(c=>c.subs))),resolution:["720p+","1080p+","2160p+"],codec:unique(all.flatMap(v=>v.copies.map(c=>c.codec))),rating:["5+","6+","7+","8+","9+"]}},[all]);
  function update(key:string,value:string){setLimit(80);setFilters({...filters,[key]:value})}
  const visible=useMemo(()=>{
@@ -91,7 +91,7 @@ export function Catalog({go}:{go:(id:string)=>void}){
  if(f.director&&!parts(m.director).includes(f.director)||f.country&&!parts(m.country||"").includes(f.country)||f.collection&&m.collection!==f.collection||f.language&&m.language!==f.language||f.source&&m.source!==f.source||f.rating&&(m.rating||0)<parseInt(f.rating))return false;
  if(!v.copies.some(c=>(!f.root||f.root===c.root)&&(!f.audio||c.audio.includes(f.audio))&&(!f.sub||c.subs.includes(f.sub))&&(!f.codec||f.codec===c.codec)&&(!f.resolution||c.height>=parseInt(f.resolution))&&(f.state!=="Disponibles"||c.online)))return false;
  return (!f.type||f.type===(m.category|| (v.series?"Serie":"Película")))&&(!f.genre||parts(m.genre).includes(f.genre))&&(!f.actor||parts(m.cast).includes(f.actor))&&(!f.year||f.year===m.year)&&(!f.root||v.copies.some(c=>c.root===f.root))&&
- (!f.state||({"Disponibles":online,"Desconectados":!online,"Favoritos":s?.favorite,"Vistos":s?.watched,"Pendientes":!s?.watched,"Sin identificar":m.source==="Local"} as Record<string,boolean|undefined>)[f.state])&&
+ (!f.state||({"Disponibles":online,"Desconectados":!online,"Favoritos":s?.favorite,"Vistos":s?.watched,"Pendientes":!s?.watched,"Solo locales":v.localOnly,"Sin identificar":!v.localOnly&&m.source==="Local"} as Record<string,boolean|undefined>)[f.state])&&
  (!f.query||fold([m.title,m.genre,m.cast,m.director,m.imdb,...v.copies.map(c=>c.f.fileName)].join(" ")).includes(term))
  }).sort((a,b)=>(f.sort==="Título"?0:f.sort==="Año"?Number(b.meta.year)-Number(a.meta.year):f.sort==="Nota IMDb"?(b.meta.rating||0)-(a.meta.rating||0):f.sort==="Duración"?duration(b)-duration(a):f.sort==="Modificación"?recent(b)-recent(a):size(b)-size(a))||order.compare(a.meta.title,b.meta.title))
  },[all,filters,saved]);
@@ -129,6 +129,7 @@ export function Catalog({go}:{go:(id:string)=>void}){
    try{const note=await identified(v,next);if(id===v.key)resolved(v.key);return note}catch(e){throw Error("Ficha actualizada en el catálogo. No se pudo guardar en disco. "+String(e))}
  }
  async function updateOne(v:Work,m:Meta){
+   if(v.localOnly)return;
    setMsg("Buscando la ficha…");setMatches([]);
    const changed=m.title!==v.meta.title||m.year!==v.meta.year;
    const result=await resolveMeta({...m,link:changed||m.imdb!==v.meta.imdb?undefined:m.link,imdb:changed&&m.imdb===v.meta.imdb?"":m.imdb},v.series,token);
@@ -140,12 +141,13 @@ export function Catalog({go}:{go:(id:string)=>void}){
  }
  async function updateAll(){
    stop.current=false;setUpdating(true);setIssues([]);setReviewLimit(25);setProgress(0);
-   let count=0,manual=0;
+   let count=0,manual=0,local=0;
    const notes:Issue[]=[];
    try{
     for(const [i,v] of visible.entries()){
      if(stop.current)break;
      setProgress(100*i/visible.length);
+     if(v.localOnly){local++;continue}
      if(v.meta.source==="Manual"){manual++;continue}
      setMsg("Actualizando "+(i+1)+" de "+visible.length+" · "+v.meta.title);
      try{
@@ -155,7 +157,7 @@ export function Catalog({go}:{go:(id:string)=>void}){
        await commit(v,result);count++
      }catch(e){notes.push({key:v.key,title:v.meta.title,reason:String(e),choices:[]});if(/rechazó|Límite de TMDB/.test(String(e)))break}
     }
-    setIssues(notes);setMsg((stop.current?"Detenido · ":"")+count+(count===1?" ficha actualizada · ":" fichas actualizadas · ")+manual+" manuales conservadas · "+(visible.length-count-manual)+" pendientes"+(notes.length?" · "+notes[0].reason:""))
+    setIssues(notes);setMsg((stop.current?"Detenido · ":"")+count+(count===1?" ficha actualizada · ":" fichas actualizadas · ")+manual+" manuales conservadas · "+local+(local===1?" solo local · ":" solo locales · ")+(visible.length-count-manual-local)+" pendientes"+(notes.length?" · "+notes[0].reason:""))
    }finally{setUpdating(false)}
  }
  const [inspecting,setInspecting]=useState(false);
@@ -196,7 +198,7 @@ export function Catalog({go}:{go:(id:string)=>void}){
  for(const {f} of copies){const a=f.detected.episode??0;for(let i=a;i<=Math.min(a+1000,f.episodeEnd??a);i++)nums.add(i)}
  const max=Math.min(10000,v.meta.expected?.[season]||Math.max(0,...nums));
  const missing=Array.from({length:max},(_,i)=>i+1).filter(n=>!nums.has(n));
- return <details key={season} open={groups.size<=3||season===1} className="season"><summary>{v.series?(season===0?"Especiales":"Temporada "+season)+" · "+nums.size+" capítulos":"Versiones"} · {copies.length} archivos</summary>
+ return <details key={season} open={groups.size<=3} className="season"><summary>{v.series?(season===0?"Especiales":"Temporada "+season)+" · "+nums.size+" capítulos":"Versiones"} · {copies.length} archivos</summary>
  {!!v.meta.future?.[season]&&<p>{v.meta.future[season]} próximos capítulos · {v.meta.source}</p>}
  {v.series&&!!missing.length&&<p className="gap-note">Posibles faltantes {missing.join(", ")} · {v.meta.expected?.[season]?v.meta.source:"según numeración local"}</p>}
  {copies.sort((a,b)=>(a.f.detected.episode||0)-(b.f.detected.episode||0)).map(({f,online,pending,episode,height,seconds,codec,subs,audio},i)=><div className="drive" key={i}><span>{v.series&&<strong>Capítulo {f.detected.episode}{f.episodeEnd!=null&&f.episodeEnd!==f.detected.episode?"–"+f.episodeEnd:""}{episode?" · "+episode:""}<br/></strong>}{f.fullPath}<br/><small>{[bytes(f.sizeBytes),height?height+"p":"",codec,seconds?Math.floor(seconds/60)+" min":"",...audio,subs.length?"Sub. "+subs.join(", "):""].filter(Boolean).join(" · ")} · {pending?"Pendiente de comprobar":online?"Disponible":"Desconectado"}</small></span>
@@ -220,7 +222,7 @@ export function Catalog({go}:{go:(id:string)=>void}){
  </details>}
  <div className="panel filters">
  <input type="search" placeholder="Título, actor, dirección o archivo" value={filters.query} onChange={e=>update("query",e.target.value)}/>
- {Object.entries(opts).slice(0,advanced?undefined:7).map(([k,options],i)=>{const label=["Tipo","Género","Actor","Año","Ubicación","Estado","Ordenar por","Dirección","Colección","País","Idioma original","Fuente","Audio","Subtítulos externos","Resolución","Códec","Nota IMDb"][i];return <select key={k} aria-label={label} value={filters[k as keyof typeof filters]} onChange={e=>update(k,e.target.value)}>
+ {Object.entries(opts).slice(0,advanced?undefined:3).map(([k,options],i)=>{const label=["Tipo","Género","Actor","Año","Ubicación","Estado","Ordenar por","Dirección","Colección","País","Idioma original","Fuente","Audio","Subtítulos externos","Resolución","Códec","Nota IMDb"][i];return <select key={k} aria-label={label} value={filters[k as keyof typeof filters]} onChange={e=>update(k,e.target.value)}>
  {k!=="sort"&&<option value="">{label}</option>}{options.map(o=><option key={o}>{o}</option>)}</select>})}
  <button className="btn" onClick={()=>setAdvanced(!advanced)}>{advanced?"Menos filtros":"Más filtros"}</button><button className="btn" onClick={()=>setFilters(empty)}>Limpiar filtros</button>
  <details><summary>Mis filtros</summary><form onSubmit={e=>{e.preventDefault();preset(String(new FormData(e.currentTarget).get("name")));e.currentTarget.reset()}}><input name="name" placeholder="Nombre del filtro" required/><button className="btn">Guardar</button></form>
@@ -232,14 +234,14 @@ export function Catalog({go}:{go:(id:string)=>void}){
  {inspecting&&<button className="btn" onClick={()=>{stop.current=true}}>Detener análisis</button>}
  {!visible.length&&<div className="panel"><h2>{all.length?"Sin coincidencias":"Añade tus películas y series"}</h2>{!all.length&&<p>En Mis discos selecciona unidades o carpetas y pulsa Actualizar inventario.</p>}</div>}
  <div className={list?"shelf rows":"shelf"}>{visible.slice(0,limit).map(v=><button key={v.key} className="tile" disabled={busy} onClick={()=>openWork(v,issues.find(i=>i.key===v.key))}>
- <Cover posters={posters} work={v}/><b>{saved[v.key]?.favorite?"♥ ":""}{v.meta.title}</b><small>{[v.meta.year,v.meta.category||(v.series?"Serie":"Película"),v.meta.rating?"★ "+v.meta.rating:"",v.copies.length+" archivos",v.copies.some(c=>c.online)?"":"Desconectado"].filter(Boolean).join(" · ")}</small>
+ <Cover posters={posters} work={v}/><b>{saved[v.key]?.favorite?"♥ ":""}{v.meta.title}</b><small>{[v.meta.year,v.meta.category||(v.series?"Serie":"Película"),v.meta.rating?"★ "+v.meta.rating:"",v.localOnly?"Solo local":"",v.copies.length+" archivos",v.copies.some(c=>c.online)?"":"Desconectado"].filter(Boolean).join(" · ")}</small>
  </button>)}</div>
  {visible.length>limit&&<button className="btn" onClick={()=>setLimit(limit+80)}>Mostrar más</button>}
  <dialog ref={modal} className="work-modal" onClose={e=>{if(!e.currentTarget.open){setId("");setMsg("")}}} onCancel={e=>{if(busy)e.preventDefault()}}>
  {w&&edit&&<fieldset disabled={busy}>
  <div className="topbar"><h2>{w.meta.title} {w.meta.year}</h2><button className="btn" onClick={()=>modal.current?.close()}>Cerrar</button></div>
  {msg&&<p role="status">{msg}</p>}
- {!!matches.length&&<div className="match-options" aria-label="Coincidencias">
+ {!w.localOnly&&!!matches.length&&<div className="match-options" aria-label="Coincidencias">
  {matches.map(c=><button type="button" className="btn match-option" key={c.id} onClick={()=>task(async()=>{const info=await details(c,w.series,token);setMsg(await commit(w,info,edit.category))})}>
  <span>Usar {c.title} {c.year} · {c.id}</span>
  <small>{c.provider}{c.original&&c.original!==c.title?" · "+c.original:""}</small>
@@ -249,20 +251,21 @@ export function Catalog({go}:{go:(id:string)=>void}){
  <small>{w.meta.source} {w.meta.link} {w.meta.imdb&&" · IMDb "+w.meta.imdb} {w.meta.rating&&"★ "+w.meta.rating+" / 10 · "+w.meta.votes+" votos"}</small>
  <div className="topbar"><button className="btn" onClick={()=>task(()=>save({[id]:{favorite:!saved[id]?.favorite}}))}><Heart size={15}/>{saved[id]?.favorite?"Quitar de favoritos":"Añadir a favoritos"}</button>
  <button className="btn" onClick={()=>task(()=>save({[id]:{watched:!saved[id]?.watched}}))}><Check size={15}/>{saved[id]?.watched?"Marcar pendiente":"Marcar como visto"}</button></div></div></div>
- <button className="btn btn-primary" onClick={()=>task(()=>updateOne(w,edit))}>Actualizar metadatos</button>
+ <section className="chapters">{seasons(w)}</section>
+ {w.localOnly?<p>Solo local · Carpeta excluida en Configuración. Puedes editar esta ficha sin consultar proveedores.</p>:<button className="btn btn-primary" onClick={()=>task(()=>updateOne(w,edit))}>Actualizar metadatos</button>}
  <details ref={correction}><summary>Identificar o corregir ficha</summary>
  <div className="filters">{(["title","original","year","genre","cast","director","imdb","plot","country","language","collection"] as const).map((k,i)=><label key={k}>{["Título","Título original","Año","Géneros","Reparto","Dirección","ID IMDb","Sinopsis","País","Idioma original","Colección"][i]}<input value={edit[k]||""} onChange={e=>{setMatches([]);setEdit({...edit,[k]:e.target.value})}}/></label>)}
  {w.series&&<label>Clasificación<select value={edit.category||"Serie"} onChange={e=>setEdit({...edit,category:e.target.value})}><option>Serie</option><option>Novela</option></select></label>}
- <button className="btn" disabled={!edit.title.trim()} onClick={()=>task(async()=>{if(edit.imdb.trim()&&edit.imdb!==w.meta.imdb)return updateOne(w,edit);const next={...edit,link:undefined,source:"Manual",votes:edit.imdb===w.meta.imdb?edit.votes:undefined,rating:edit.imdb===w.meta.imdb?edit.rating:undefined};await save({[id]:{info:next}});setEdit(next);setMatches([]);setMsg(await identified(w,next));resolved(id)})}>Guardar ficha</button></div>
- <p>Para corregir una ficha, cambia el ID de IMDb y pulsa Guardar ficha. También puedes buscar por título. Buscar envía el título al proveedor. Elegir una coincidencia sustituye la ficha y guarda el enlace a su carátula. Al guardar una serie se escribe su ficha en Biblioteca y se obtiene la carátula disponible. El token es temporal salvo que lo guardes en Windows.</p>
+ <button className="btn" disabled={!edit.title.trim()} onClick={()=>task(async()=>{if(!w.localOnly&&edit.imdb.trim()&&edit.imdb!==w.meta.imdb)return updateOne(w,edit);const next={...edit,link:undefined,source:"Manual",votes:edit.imdb===w.meta.imdb?edit.votes:undefined,rating:edit.imdb===w.meta.imdb?edit.rating:undefined};await save({[id]:{info:next}});setEdit(next);setMatches([]);setMsg(await identified(w,next));resolved(id)})}>Guardar ficha</button></div>
+ {!w.localOnly&&<><p>Para corregir una ficha, cambia el ID de IMDb y pulsa Guardar ficha. También puedes buscar por título. Buscar envía el título al proveedor. Elegir una coincidencia sustituye la ficha y guarda el enlace a su carátula. Al guardar una serie se escribe su ficha en Biblioteca y se obtiene la carátula disponible. El token es temporal salvo que lo guardes en Windows.</p>
  <input type="password" autoComplete="off" placeholder="Token de lectura TMDB" value={token} onChange={e=>{setToken(e.target.value.trim());setMatches([])}}/>
  {(["load","store","forget"] as const).map((action,i)=><button key={action} className="btn" disabled={action==="store"&&!token} onClick={()=>task(async()=>{
  const result=await invoke<string>("tmdb_token",{action,token:action==="store"?token:null});
  if(action!=="store")setToken(result||"");setMatches([]);setMsg(["Token cargado","Guardado en el Administrador de credenciales de Windows","Token eliminado"][i])
  })}>{["Cargar de Windows","Guardar en Windows","Olvidar token"][i]}</button>)}
- <button className="btn" disabled={!edit.title.trim()} onClick={()=>task(async()=>{setMatches([]);setMsg("Buscando coincidencias…");const found=await lookup(edit.title,w.series,token);setMatches(found);modal.current?.scrollTo(0,0);setMsg(found.length?"Elige una coincidencia en la lista.":"Sin resultados")})}>Buscar en {token||!w.series?"TMDB":"TVmaze"}</button>
+ <button className="btn" disabled={!edit.title.trim()} onClick={()=>task(async()=>{setMatches([]);setMsg("Buscando coincidencias…");const found=await lookup(edit.title,w.series,token);setMatches(found);modal.current?.scrollTo(0,0);setMsg(found.length?"Elige una coincidencia en la lista.":"Sin resultados")})}>Buscar en {token||!w.series?"TMDB":"TVmaze"}</button></>}
  </details>
  {w.series&&<details><summary>Organizar por temporada</summary><p>Se previsualizarán todos los vídeos y anexos de la carpeta con las reglas actuales del renombrador. Tras aplicar, actualiza el inventario.</p>{[...new Set(w.copies.filter(c=>c.online).map(c=>c.f.parentDir))].map(dir=><button className="btn" key={dir} onClick={()=>{window.dispatchEvent(new CustomEvent("organize-folder",{detail:dir}));go("renamer")}}>Revisar {dir}</button>)}</details>}
- <Shelf work={w} key={w.key+JSON.stringify(w.meta)}/><Transfers work={w} close={()=>modal.current?.close()}/>{seasons(w)}</fieldset>}
+ <Shelf work={w} key={w.key+JSON.stringify(w.meta)}/><Transfers work={w} close={()=>modal.current?.close()}/></fieldset>}
  </dialog></section>
 }

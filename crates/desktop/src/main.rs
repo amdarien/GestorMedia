@@ -4,6 +4,7 @@ mod browser;
 mod journal;
 mod metadata;
 mod model;
+mod performance;
 mod settings;
 mod store;
 mod theme;
@@ -32,7 +33,7 @@ const LINE: Color32 = Color32::from_rgb(43, 48, 56);
 const DIM: Color32 = Color32::from_rgb(169, 179, 190);
 const ACCENT: Color32 = Color32::from_rgb(106, 218, 209);
 const OK: Color32 = Color32::from_rgb(96, 219, 180);
-const TABS: [&str; 7] = [
+const TABS: [&str; 8] = [
     "Mis discos",
     "Biblioteca",
     "Renombrar",
@@ -40,6 +41,7 @@ const TABS: [&str; 7] = [
     "Limpieza",
     "Traslados",
     "Configuración",
+    "Rendimiento",
 ];
 fn card() -> Frame {
     theme::glass()
@@ -88,13 +90,14 @@ enum Event {
     Tool(tools::Output),
     Preview(Box<RenamePreviewRequest>, RenamePreviewResult),
     Duplicates(duplicates::Report),
-    Changed(String, Option<store::Collection>),
+    Changed(usize, String, Option<store::Collection>),
 
     Error(String),
 }
 type SendMsg = mpsc::Sender<Event>;
 #[derive(Default)]
 struct Desktop {
+    monitor: performance::Monitor,
     journal: journal::Journal,
     news: bool,
     gaps: String,
@@ -259,6 +262,8 @@ impl Desktop {
             self.rx = None;
             self.mutating = false;
             let ms = self.elapsed.take().unwrap().elapsed().as_millis();
+            self.monitor.record(&self.busy, ms, &event);
+            self.monitor.overlay = false;
             match event {
                 Event::Progress(..) => unreachable!("progress is handled above"),
                 Event::Browse(f, new) => {
@@ -344,7 +349,7 @@ impl Desktop {
                     self.dups = Some(d)
                 }
 
-                Event::Changed(msg, library) => {
+                Event::Changed(_, msg, library) => {
                     self.status = msg;
                     self.journal.open = false;
                     self.browser = browser::Browser::default();
@@ -367,53 +372,60 @@ impl Desktop {
         let prepared = self.preview.take();
         let expected = self.undo_info.take();
         self.mutating = true;
-        self.start("Actualizando archivos", move |_, _| {
-            let mut db = Store::for_command(&data()).map_err(|e| e.to_string())?;
-            let (n, paths): (usize, Vec<(String, String)>) = if undo {
-                let (_, page) = db.page(0, 1).map_err(|e| e.to_string())?;
-                let last = page.first().ok_or("Sin lotes para deshacer")?;
-                if expected.as_ref().map(|v| &v.0) != Some(&last.batch_id) {
-                    return Err("El último lote ha cambiado. Compruébalo de nuevo.".into());
-                }
-                (
-                    db.undo(&last.batch_id).map_err(|e| e.to_string())?,
-                    last.operations
-                        .iter()
-                        .map(|o| (o.to_path.clone(), o.from_path.clone()))
-                        .collect(),
-                )
+        self.start(
+            if undo {
+                "Deshaciendo lote"
             } else {
-                let (req, preview) = prepared.ok_or("Revisa la vista previa")?;
-                let actual = renamer::build_preview(&req);
-                if !actual.can_apply
-                    || actual
-                        .items
-                        .iter()
-                        .map(|f| (&f.target_path, &f.status))
-                        .ne(preview.items.iter().map(|f| (&f.target_path, &f.status)))
-                {
-                    return Err("La carpeta cambió. Repite la vista previa.".into());
-                }
-                let result = db.apply(&req).map_err(|e| e.to_string())?;
-                (
-                    result.renamed_count,
-                    result
-                        .batch
-                        .operations
-                        .into_iter()
-                        .map(|o| (o.from_path, o.to_path))
-                        .collect(),
-                )
-            };
-            Ok(Self::after_move(n, &paths))
-        })
+                "Renombrando archivos"
+            },
+            move |_, _| {
+                let mut db = Store::for_command(&data()).map_err(|e| e.to_string())?;
+                let (n, paths): (usize, Vec<(String, String)>) = if undo {
+                    let (_, page) = db.page(0, 1).map_err(|e| e.to_string())?;
+                    let last = page.first().ok_or("Sin lotes para deshacer")?;
+                    if expected.as_ref().map(|v| &v.0) != Some(&last.batch_id) {
+                        return Err("El último lote ha cambiado. Compruébalo de nuevo.".into());
+                    }
+                    (
+                        db.undo(&last.batch_id).map_err(|e| e.to_string())?,
+                        last.operations
+                            .iter()
+                            .map(|o| (o.to_path.clone(), o.from_path.clone()))
+                            .collect(),
+                    )
+                } else {
+                    let (req, preview) = prepared.ok_or("Revisa la vista previa")?;
+                    let actual = renamer::build_preview(&req);
+                    if !actual.can_apply
+                        || actual
+                            .items
+                            .iter()
+                            .map(|f| (&f.target_path, &f.status))
+                            .ne(preview.items.iter().map(|f| (&f.target_path, &f.status)))
+                    {
+                        return Err("La carpeta cambió. Repite la vista previa.".into());
+                    }
+                    let result = db.apply(&req).map_err(|e| e.to_string())?;
+                    (
+                        result.renamed_count,
+                        result
+                            .batch
+                            .operations
+                            .into_iter()
+                            .map(|o| (o.from_path, o.to_path))
+                            .collect(),
+                    )
+                };
+                Ok(Self::after_move(n, &paths))
+            },
+        )
     }
     fn after_move(n: usize, paths: &[(String, String)]) -> Event {
         let result = store::db(&data()).and_then(|mut db| {
             store::moved(&mut db, paths)?;
             store::load(&db)
         });
-        match result{Ok(library)=>Event::Changed(format!("{n} archivos actualizados"),Some(library)),Err(e)=>Event::Changed(format!("{n} archivos actualizados. Repite el análisis para refrescar la biblioteca. {e}"),None)}
+        match result{Ok(library)=>Event::Changed(n,format!("{n} archivos actualizados"),Some(library)),Err(e)=>Event::Changed(n,format!("{n} archivos actualizados. Repite el análisis para refrescar la biblioteca. {e}"),None)}
     }
     fn disks(&mut self, ui: &mut Ui) {
         let mut open = None;
@@ -1163,7 +1175,11 @@ impl eframe::App for Desktop {
                         self.tab += 1;
                     }
                 }
-                if self.smoke_frame % 4 == 2 {
+                if self.smoke_frame % 4 == 2
+                    && !(self.tab == 7
+                        && self.monitor.warming()
+                        && std::env::var_os("GESTORMEDIA_SAMPLE_TEST").is_some())
+                {
                     ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()))
                 }
             } else if self.smoke_frame > 0 {
@@ -1192,7 +1208,11 @@ impl eframe::App for Desktop {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
                 return;
             }
-            ctx.request_repaint();
+            if self.tab == 7 {
+                ctx.request_repaint_after(Duration::from_millis(80))
+            } else {
+                ctx.request_repaint();
+            }
         }
         let busy = self.rx.is_some();
         if self.mutating && ctx.input(|i| i.viewport().close_requested()) {
@@ -1221,6 +1241,17 @@ impl eframe::App for Desktop {
                             ui.spinner();
                         }
                         ui.strong(&self.busy);
+                        if self.tab != 7
+                            && ui
+                                .button(if self.monitor.overlay {
+                                    "Volver"
+                                } else {
+                                    "Rendimiento"
+                                })
+                                .clicked()
+                        {
+                            self.monitor.overlay = !self.monitor.overlay;
+                        }
                         let (n, t) = self.progress;
                         if t > 0 && n <= t {
                             ui.add(
@@ -1252,7 +1283,8 @@ impl eframe::App for Desktop {
                 if compact {
                     ui.menu_button("Secciones", |ui| {
                         ui.set_min_width(185.);
-                        for (i, t) in TABS.iter().enumerate() {
+                        for i in [0, 1, 2, 3, 4, 5, 7, 6] {
+                            let t = &TABS[i];
                             if ui.selectable_label(self.tab == i, *t).clicked() {
                                 self.tab = i;
                                 ui.close_menu();
@@ -1260,7 +1292,8 @@ impl eframe::App for Desktop {
                         }
                     });
                 } else {
-                    for (i, t) in TABS.iter().enumerate() {
+                    for i in [0, 1, 2, 3, 4, 5, 7, 6] {
+                        let t = &TABS[i];
                         if !compact && (i == 2 || i == 6) {
                             if i == 6 {
                                 ui.add_space((ui.available_height() - 110.).max(0.));
@@ -1346,7 +1379,7 @@ impl eframe::App for Desktop {
                                     );
                                     p.line_segment([c + vec2(-1., 8.), c + vec2(8., 8.)], stroke);
                                 }
-                                4..=6 => theme::icon(p, i, c, stroke),
+                                4..=7 => theme::icon(p, i, c, stroke),
                                 _ => {
                                     for off in [-3., 3.] {
                                         p.rect_stroke(
@@ -1417,6 +1450,13 @@ impl eframe::App for Desktop {
                     .inner_margin(if compact { 12 } else { 24 }),
             )
             .show(ctx, |ui| {
+                if self.monitor.overlay||self.tab==7{
+                    ui.horizontal(|ui|{
+                        ui.label(RichText::new("Rendimiento").font(FontId::new(26.,theme::heading(ui))));
+                        if ui.add_enabled(!busy,Button::new("Actualizar discos")).clicked(){self.drives();}
+                    });
+                    ScrollArea::vertical().id_salt("perf").show(ui,|ui|self.performance(ui));return;
+                }
                 ui.add_enabled_ui(!busy, |ui| {
                     ui.horizontal(|ui|{
                    ui.label(RichText::new(if self.tab==2&&self.journal.open{"Historial"}else if self.tab==6&&self.news{"Novedades"}else{TABS[self.tab]}).font(FontId::new(if compact{22.}else{28.},theme::heading(ui))));

@@ -269,6 +269,19 @@ pub fn icon(p: &Painter, i: usize, c: Pos2, stroke: Stroke) {
                 p.line_segment([q + vec2(8. * n, 0.), q + vec2(4. * n, -4. * n)], stroke);
             }
         }
+        7 => {
+            p.add(Shape::line(
+                vec![
+                    c + vec2(-10., 1.),
+                    c + vec2(-5., 1.),
+                    c + vec2(-2., -8.),
+                    c + vec2(2., 8.),
+                    c + vec2(5., -1.),
+                    c + vec2(10., -1.),
+                ],
+                stroke,
+            ));
+        }
         _ => {
             p.circle_stroke(c, 6.6, stroke);
             p.circle_stroke(c, 2., stroke);

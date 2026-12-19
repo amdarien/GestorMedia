@@ -6,6 +6,11 @@ param(
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 $source=(Resolve-Path "$PSScriptRoot/..").Path
+$sourceRepo=$source
+if ((Test-Path -LiteralPath "$source/CodigoPublico/.git") -and
+    (git -C "$source/CodigoPublico" rev-parse --show-toplevel) -eq $source.Replace('\','/')) {
+    $sourceRepo="$source/CodigoPublico"
+}
 $web=(Resolve-Path -LiteralPath $Website).Path
 $exe=Get-Item -LiteralPath $Installer
 $version=(Get-Content -Raw -LiteralPath "$source/src-tauri/tauri.conf.json" | ConvertFrom-Json).version
@@ -27,7 +32,7 @@ function Assert-ReleaseRepository([string]$directory,[string]$project){
     git -C $directory fetch --no-tags origin main
     git -C $directory merge-base --is-ancestor origin/main HEAD
 }
-Assert-ReleaseRepository $source 'GestorMedia'
+Assert-ReleaseRepository $sourceRepo 'GestorMedia'
 Assert-ReleaseRepository $web 'webfluxairenterprise'
 if((git -C $web rev-parse HEAD) -ne (git -C $web rev-parse origin/main)){
     throw 'La web tiene cambios locales sin publicar.'
@@ -43,7 +48,7 @@ if($latest.version -eq $version -and ($latest.sha256 -ne $hash -or $latest.url -
 }
 
 # Only publish an already reviewed source commit. Never stage a workspace.
-git -C $source push origin HEAD:refs/heads/main
+git -C $sourceRepo push origin HEAD:refs/heads/main
 Push-Location -LiteralPath $web
 try{
     if($latest.version -ne $version){

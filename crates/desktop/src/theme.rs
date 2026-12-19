@@ -1,49 +1,81 @@
 use super::*;
 pub fn glass() -> Frame {
     Frame::new()
-        .fill(Color32::from_rgb(27, 35, 51))
-        .corner_radius(14)
-        .stroke(Stroke::new(1_f32, Color32::from_white_alpha(22)))
-        .shadow(Shadow {
-            offset: [0, 4],
-            blur: 14,
-            spread: 0,
-            color: Color32::from_black_alpha(27),
-        })
-        .inner_margin(18)
+        .fill(CARD)
+        .corner_radius(13)
+        .stroke(Stroke::new(1.0_f32, LINE))
+        .inner_margin(17)
 }
 pub fn background(ctx: &Context) {
-    let p = ctx.layer_painter(LayerId::background());
-    let r = ctx.screen_rect();
-    p.rect_filled(r, 0., BG);
-    for (c, radius, col) in [
-        (
-            pos2(r.width() * 0.65, -90.),
-            560.,
-            Color32::from_rgb(70, 68, 151),
-        ),
-        (
-            r.right_center() + vec2(140., -50.),
-            510.,
-            Color32::from_rgb(21, 100, 118),
-        ),
-        (
-            r.left_bottom() + vec2(0., 120.),
-            480.,
-            Color32::from_rgb(46, 58, 115),
-        ),
-    ] {
-        let mut m = Mesh::default();
-        m.colored_vertex(c, col.gamma_multiply(0.22));
-        for i in 0..=48 {
-            let a = i as f32 * std::f32::consts::TAU / 48.;
-            m.colored_vertex(c + Vec2::angled(a) * radius, Color32::TRANSPARENT);
-            if i > 0 {
-                m.add_triangle(0, i, i + 1)
-            }
-        }
-        p.add(Shape::mesh(m));
+    ctx.layer_painter(LayerId::background())
+        .rect_filled(ctx.screen_rect(), 0., BG);
+}
+pub fn heading(ui: &Ui) -> FontFamily {
+    let name = FontFamily::Name("title".into());
+    if ui.fonts(|f| f.families().contains(&name)) {
+        name
+    } else {
+        FontFamily::Proportional
     }
+}
+pub fn work_row(ui: &mut Ui, w: &model::Work, meta: Option<&store::Meta>) -> bool {
+    let title = meta
+        .filter(|m| !m.title.is_empty())
+        .map_or(w.title.as_str(), |m| &m.title);
+    let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 56.), Sense::click());
+    if ui.is_rect_visible(r) {
+        let p = ui.painter_at(r);
+        if res.hovered() || res.has_focus() {
+            p.rect_filled(r, 8., LINE);
+        }
+        let c = r.left_center() + vec2(20., 0.);
+        let tint = if w.series {
+            Color32::from_rgb(240, 182, 117)
+        } else {
+            ACCENT
+        };
+        let b = Rect::from_center_size(c, vec2(24., 17.));
+        p.rect_stroke(b, 4., Stroke::new(1.5_f32, tint), StrokeKind::Middle);
+        if w.series {
+            p.line_segment(
+                [c + vec2(-6., 12.), c + vec2(6., 12.)],
+                Stroke::new(1.5_f32, tint),
+            );
+        }
+        p.add(Shape::convex_polygon(
+            vec![c + vec2(-2., -4.), c + vec2(4., 0.), c + vec2(-2., 4.)],
+            tint,
+            Stroke::NONE,
+        ));
+        let q = p.with_clip_rect(r.shrink2(vec2(5., 0.)).intersect(p.clip_rect()));
+        q.text(
+            r.min + vec2(44., 6.),
+            Align2::LEFT_TOP,
+            title,
+            FontId::new(15., heading(ui)),
+            Color32::WHITE,
+        );
+        let count = w.seasons.values().map(Vec::len).sum::<usize>();
+        let subtitle = if w.series {
+            format!("Serie   ·   {} temp.   ·   {count} vídeos", w.seasons.len())
+        } else if count == 1 {
+            "Película".into()
+        } else {
+            format!("Película   ·   {count} archivos")
+        };
+        q.text(
+            r.min + vec2(44., 29.),
+            Align2::LEFT_TOP,
+            subtitle,
+            FontId::proportional(13.),
+            DIM,
+        );
+        p.hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0_f32, LINE));
+    }
+    res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, res.enabled(), title));
+    res.on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(title)
+        .clicked()
 }
 pub fn transition(ctx: &Context, id: Id, on: bool, motion: bool) -> f32 {
     if motion {
@@ -59,6 +91,7 @@ pub fn transition(ctx: &Context, id: Id, on: bool, motion: bool) -> f32 {
 pub fn drive_cards(ui: &mut Ui, drives: &[Drive], motion: bool) -> Option<PathBuf> {
     let mut selected = None;
     let cols = ((ui.available_width() + 12.) / 288.).floor().clamp(1., 4.) as usize;
+    let cols = cols.min(drives.len().max(1));
     let width = ((ui.available_width() - 12. * (cols - 1) as f32) / cols as f32).floor();
     for group in drives.chunks(cols) {
         ui.horizontal(|ui| {
@@ -96,11 +129,11 @@ pub fn drive_cards(ui: &mut Ui, drives: &[Drive], motion: bool) -> Option<PathBu
                 };
                 p.rect_filled(
                     rect,
-                    17.,
+                    13.,
                     Color32::from_rgba_unmultiplied(
-                        40,
-                        51,
-                        77,
+                        35,
+                        41,
+                        48,
                         (155. + 58. * hover
                             - if res.is_pointer_button_down_on() {
                                 32.
@@ -111,8 +144,8 @@ pub fn drive_cards(ui: &mut Ui, drives: &[Drive], motion: bool) -> Option<PathBu
                 );
                 p.rect_stroke(
                     rect,
-                    17.,
-                    Stroke::new(1_f32, Color32::from_white_alpha((29. + 72. * hover) as u8)),
+                    13.,
+                    Stroke::new(1_f32, Color32::from_white_alpha((14. + 72. * hover) as u8)),
                     StrokeKind::Inside,
                 );
                 res.widget_info(|| {
@@ -125,7 +158,7 @@ pub fn drive_cards(ui: &mut Ui, drives: &[Drive], motion: bool) -> Option<PathBu
                 if res.has_focus() {
                     p.rect_stroke(
                         rect.shrink(1.),
-                        17.,
+                        13.,
                         Stroke::new(2_f32, ACCENT),
                         StrokeKind::Inside,
                     );
@@ -162,7 +195,7 @@ pub fn drive_cards(ui: &mut Ui, drives: &[Drive], motion: bool) -> Option<PathBu
                     rect.min + vec2(69., 17.),
                     Align2::LEFT_TOP,
                     label,
-                    FontId::proportional(16.),
+                    FontId::new(17., heading(ui)),
                     Color32::WHITE,
                 );
                 p.text(
@@ -245,4 +278,36 @@ pub fn icon(p: &Painter, i: usize, c: Pos2, stroke: Stroke) {
             }
         }
     }
+}
+#[cfg(windows)]
+pub fn play(file: &std::path::Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: isize,
+            verb: *const u16,
+            path: *const u16,
+            args: *const u16,
+            dir: *const u16,
+            show: i32,
+        ) -> isize;
+    }
+    let path: Vec<u16> = file.as_os_str().encode_wide().chain([0]).collect();
+    let verb: Vec<u16> = "open".encode_utf16().chain([0]).collect();
+    // Pass only the video path to the registered player, without a command interpreter.
+    unsafe {
+        ShellExecuteW(
+            0,
+            verb.as_ptr(),
+            path.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        ) > 32
+    }
+}
+#[cfg(not(windows))]
+pub fn play(_: &std::path::Path) -> bool {
+    false
 }

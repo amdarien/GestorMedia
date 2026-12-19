@@ -7,7 +7,21 @@ pub fn tmdb_token(action: String, token: Option<String>) -> Result<String, Strin
     if std::env::args().any(|a| a == "--isolated" || a == "--smoke") {
         return Err("Perfil de prueba".into());
     }
-    let target = w!("GestorMedia/Nativo/TMDB/v1");
+    let native = w!("GestorMedia/Nativo/TMDB/v1");
+    let legacy = w!("GestorMedia/TMDB/v1");
+    let present = |name| unsafe {
+        let mut ptr = std::ptr::null_mut();
+        if CredReadW(name, CRED_TYPE_GENERIC, None, &mut ptr).is_err() {
+            return false;
+        }
+        CredFree(ptr.cast());
+        true
+    };
+    let target = if present(native) || !present(legacy) {
+        native
+    } else {
+        legacy
+    };
     unsafe {
         match action.as_str() {
             "store" => {

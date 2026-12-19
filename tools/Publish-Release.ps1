@@ -13,7 +13,8 @@ if ((Test-Path -LiteralPath "$source/CodigoPublico/.git") -and
 }
 $web=(Resolve-Path -LiteralPath $Website).Path
 $exe=Get-Item -LiteralPath $Installer
-$version=(Get-Content -Raw -LiteralPath "$source/src-tauri/tauri.conf.json" | ConvertFrom-Json).version
+$manifest=Get-Content -Raw -LiteralPath "$source/crates/desktop/Cargo.toml"
+$version=[regex]::Match($manifest,'(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
 $name="GestorMedia-${version}-Instalador.exe"
 $site='https://fluxair.pages.dev'
 if($version -notmatch '^\d+\.\d+\.\d+$' -or $exe.Name -cne $name -or $exe.VersionInfo.ProductVersion -ne $version){
@@ -72,7 +73,7 @@ try{
                 if($remote.url -cne $name -or $remote.sha256 -cne $hash -or $remote.signature -cne $signed.signature -or $remote.platform -ne 'Windows x64'){
                     throw 'La ficha publicada no coincide con la versión firmada.'
                 }
-                Invoke-WebRequest "$site/$name" -OutFile $temp.FullName -TimeoutSec 60
+                Invoke-WebRequest "$site/$name" -OutFile $temp.FullName -TimeoutSec 480
                 if((Get-FileHash $temp.FullName).Hash -cne $hash){
                     # The manifest and the installer may reach an edge at different times.
                     $mismatches++

@@ -25,11 +25,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-const BG: Color32 = Color32::from_rgb(14, 20, 31);
-const CARD: Color32 = Color32::from_rgb(24, 29, 40);
-const LINE: Color32 = Color32::from_rgb(43, 53, 70);
-const DIM: Color32 = Color32::from_rgb(160, 174, 196);
-const ACCENT: Color32 = Color32::from_rgb(170, 183, 255);
+const BG: Color32 = Color32::from_rgb(16, 18, 22);
+const CARD: Color32 = Color32::from_rgb(25, 28, 34);
+const LINE: Color32 = Color32::from_rgb(43, 48, 56);
+const DIM: Color32 = Color32::from_rgb(169, 179, 190);
+const ACCENT: Color32 = Color32::from_rgb(106, 218, 209);
 const OK: Color32 = Color32::from_rgb(96, 219, 180);
 const TABS: [&str; 7] = [
     "Mis discos",
@@ -48,9 +48,9 @@ fn muted(ui: &mut Ui, s: impl Into<String>) {
 }
 fn primary(ui: &mut Ui, s: &str) -> bool {
     ui.add(
-        Button::new(RichText::new(s).strong().color(Color32::WHITE))
+        Button::new(RichText::new(s).strong().color(BG))
             .wrap_mode(TextWrapMode::Extend)
-            .fill(Color32::from_rgb(84, 80, 196)),
+            .fill(ACCENT),
     )
     .clicked()
 }
@@ -73,9 +73,15 @@ enum Event {
     Drives(Vec<Drive>),
     Browse(browser::Folder, bool),
     Folder(Option<PathBuf>),
+    ScanFolder(Option<PathBuf>),
     Progress(usize, usize),
     Scan(ScanResult, store::Collection, bool),
-    Init(Vec<Drive>, store::Collection, store::Settings),
+    Init(
+        Vec<Drive>,
+        store::Collection,
+        store::Settings,
+        Option<String>,
+    ),
     Lookup(store::Meta),
     Imported(usize, usize, store::Collection),
     Tool(tools::Output),
@@ -88,6 +94,7 @@ enum Event {
 type SendMsg = mpsc::Sender<Event>;
 #[derive(Default)]
 struct Desktop {
+    list_view: bool,
     tab: usize,
     drives: Vec<Drive>,
     browser: browser::Browser,
@@ -154,11 +161,15 @@ impl Desktop {
     }
     fn init(&mut self) {
         self.start("Abriendo biblioteca", |_, _| {
-            let db = store::db(&data()).map_err(|e| e.to_string())?;
+            let mut db = store::db(&data()).map_err(|e| e.to_string())?;
+            let notice = store::import_previous(&mut db, &data())
+                .map_err(|e| format!("No se pudo importar el catálogo anterior. {e}"))
+                .err();
             Ok(Event::Init(
                 inventory::drives(),
                 store::load(&db).map_err(|e| e.to_string())?,
                 store::preferences(&db).map_err(|e| e.to_string())?,
+                notice,
             ))
         })
     }
@@ -251,13 +262,20 @@ impl Desktop {
                     self.status = "Elige una unidad o arrastra una carpeta a la ventana".into()
                 }
                 Event::Folder(Some(p)) => self.browse(p, true),
-                Event::Folder(None) => {}
-                Event::Init(drives, library, prefs) => {
+                Event::ScanFolder(Some(path)) => {
+                    self.path = path.display().to_string();
+                    self.scan()
+                }
+                Event::Folder(None) | Event::ScanFolder(None) => {}
+                Event::Init(drives, library, prefs, notice) => {
                     self.drives = drives;
                     self.prefs = prefs;
                     self.library_data = library;
                     self.filter();
                     self.status = format!("{} títulos guardados en el equipo", self.visible.len());
+                    if let Some(message) = notice {
+                        self.status = message;
+                    }
                     if self.prefs.updates {
                         self.updater.check()
                     }
@@ -388,34 +406,47 @@ impl Desktop {
     }
     fn disks(&mut self, ui: &mut Ui) {
         let mut open = None;
+        let browsing = self.browser.current().is_some();
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.strong("Carpeta de origen");
             ui.horizontal(|ui| {
                 ui.add(
                     TextEdit::singleline(&mut self.path)
-                        .desired_width((ui.available_width() - 100.).max(140.))
-                        .hint_text("Ruta de una carpeta o unidad"),
+                        .margin(Margin::symmetric(10, 7))
+                        .desired_width((ui.available_width() - 108.).max(100.))
+                        .hint_text("Pega una ruta o arrastra una carpeta"),
                 );
-                if ui.button("Elegir…").clicked() {
+                if ui
+                    .button("Explorar…")
+                    .on_hover_text("Elegir una carpeta para ver su contenido")
+                    .clicked()
+                {
                     self.start("Eligiendo carpeta", |_, _| {
                         Ok(Event::Folder(rfd::FileDialog::new().pick_folder()))
                     })
                 }
             });
-            ui.horizontal_wrapped(|ui| {
+            ui.horizontal(|ui| {
                 ui.checkbox(&mut self.recursive, "Incluir subcarpetas");
-                ui.add_enabled_ui(!self.path.trim().is_empty(), |ui| {
-                    if ui.button("Explorar").clicked() {
-                        open = Some((PathBuf::from(self.path.trim().trim_matches('"')), true))
-                    }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let empty = self.path.trim().is_empty();
                     if primary(ui, "Analizar vídeos") {
-                        self.scan()
+                        if empty {
+                            self.start("Eligiendo carpeta", |_, _| {
+                                Ok(Event::ScanFolder(rfd::FileDialog::new().pick_folder()))
+                            })
+                        } else {
+                            self.scan()
+                        }
+                    }
+                    if !empty && ui.button("Explorar").clicked() {
+                        open = Some((PathBuf::from(self.path.trim().trim_matches('"')), true))
                     }
                 });
             });
         });
-        if self.browser.current().is_some() {
+        ui.add_space(10.);
+        if browsing {
             if let Some((root, new)) = self.browser.show(ui) {
                 open = Some((root, new))
             }
@@ -423,21 +454,54 @@ impl Desktop {
                 self.path.clear()
             }
         }
-        ui.add_space(12.);
-        ui.horizontal_wrapped(|ui| {
-            ui.heading("Unidades");
-            if ui.button("Actualizar").clicked() {
-                self.drives()
+        if !browsing {
+            ui.horizontal(|ui| {
+                ui.heading("Unidades");
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("Actualizar").clicked() {
+                        self.drives()
+                    }
+                });
+            });
+            if self.drives.is_empty() {
+                muted(
+                    ui,
+                    "No hay unidades disponibles. Puedes elegir una carpeta manualmente.",
+                );
             }
-        });
-        if self.drives.is_empty() {
-            muted(
-                ui,
-                "No hay unidades disponibles. Puedes elegir una carpeta manualmente.",
-            );
-        }
-        if let Some(root) = theme::drive_cards(ui, &self.drives, self.prefs.motion && !self.smoke) {
-            open = Some((root, true))
+            if let Some(root) =
+                theme::drive_cards(ui, &self.drives, self.prefs.motion && !self.smoke)
+            {
+                open = Some((root, true))
+            }
+            ui.add_space(14.);
+            if !self.library_data.works.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.heading("Biblioteca");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("Ver todos").clicked() {
+                            self.current = None;
+                            self.search.clear();
+                            self.filter = 0;
+                            self.filter();
+                            self.tab = 1;
+                        }
+                    });
+                });
+                let cols = (ui.available_width() / 270.).floor().clamp(1., 4.) as usize;
+                ui.columns(cols, |uis| {
+                    for (i, w) in self.library_data.works.iter().take(cols * 3).enumerate() {
+                        let ui = &mut uis[i % cols];
+                        let meta = self.library_data.info.get(&store::key(w));
+                        if theme::work_row(ui, w, meta) {
+                            self.edit =
+                                meta.cloned().unwrap_or_else(|| metadata::initial(&w.title));
+                            self.current = Some(i);
+                            self.tab = 1;
+                        }
+                    }
+                });
+            }
         }
         if let Some((root, new)) = open {
             self.browse(root, new)
@@ -480,6 +544,13 @@ impl Desktop {
                                 }
                                 ui.strong(&f.file_name);
                                 muted(ui, bytes(f.size_bytes));
+                                if ui.button("Reproducir").clicked(){
+                                let file=std::path::Path::new(&f.full_path);
+                                let video=file.extension().and_then(|x|x.to_str()).is_some_and(|ext|scanner::default_video_extensions().contains(&ext.to_ascii_lowercase()));
+                                if video && file.is_absolute() && file.is_file(){
+                                self.status=if theme::play(file){"Abriendo vídeo".into()}else{"No se pudo abrir el vídeo. Comprueba el reproductor predeterminado.".into()};
+                                }else{self.status="Vídeo no disponible. Comprueba que la unidad esté conectada.".into()}
+                                }
                                 if ui.button("Copiar ruta").clicked() {
                                     ui.ctx().copy_text(f.full_path.clone())
                                 }
@@ -502,12 +573,35 @@ impl Desktop {
             for (i, t) in ["Todos", "Películas", "Series"].iter().enumerate() {
                 changed |= ui.selectable_value(&mut self.filter, i, *t).changed()
             }
+            if ui
+                .button(if self.list_view { "Galería" } else { "Lista" })
+                .clicked()
+            {
+                self.list_view = !self.list_view;
+            }
             if changed {
                 self.filter()
             }
         });
         self.metadata_bar(ui);
-        self.gallery(ui)
+        if self.list_view {
+            ScrollArea::vertical()
+                .id_salt(("list", self.filter, &self.search))
+                .show_rows(ui, 56., self.visible.len(), |ui, rows| {
+                    for row in rows {
+                        let i = self.visible[row];
+                        let w = &self.library_data.works[i];
+                        let meta = self.library_data.info.get(&store::key(w));
+                        if theme::work_row(ui, w, meta) {
+                            self.edit =
+                                meta.cloned().unwrap_or_else(|| metadata::initial(&w.title));
+                            self.current = Some(i);
+                        }
+                    }
+                });
+        } else {
+            self.gallery(ui)
+        }
     }
     fn rename(&mut self, ui: &mut Ui) {
         if self.recursive_scan() {
@@ -531,7 +625,11 @@ impl Desktop {
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Serie");
                     changed |= ui.text_edit_singleline(&mut self.title).changed();
-                    ui.label("Temporada");
+                    ui.label(if model::multiple_seasons(scan) {
+                        "Temporada si falta"
+                    } else {
+                        "Temporada"
+                    });
                     changed |= ui
                         .add(DragValue::new(&mut self.season).range(0..=999))
                         .changed();
@@ -583,8 +681,13 @@ impl Desktop {
                 muted(
                     ui,
                     format!(
-                        "{}   ·   Temporada {}   ·   {}",
-                        self.title, self.season, self.pattern
+                        "{}   ·   {}",
+                        self.title,
+                        if model::multiple_seasons(scan) {
+                            "Se conservan las temporadas detectadas".to_string()
+                        } else {
+                            format!("Temporada {}", self.season)
+                        }
                     ),
                 );
             });
@@ -628,7 +731,7 @@ impl Desktop {
                         )
                     })
                 }) {
-                    ui.colored_label(Color32::LIGHT_RED, reason);
+                    ui.colored_label(Color32::LIGHT_RED,if reason.contains("mismo nombre"){"Dos archivos tendrían el mismo nombre. Edita la selección o cambia la numeración."}else{reason});
                 }
             }
             ui.horizontal(|ui| {
@@ -837,9 +940,13 @@ impl eframe::App for Desktop {
                         network: false,
                     },
                 ];
-                let folder =
-                    browser::read(self.path.clone().into(), &AtomicBool::new(false)).unwrap();
-                self.browser.opened(folder, true);
+                if std::env::var_os("GESTORMEDIA_BROWSER_TEST").is_some() {
+                    let folder =
+                        browser::read(self.path.clone().into(), &AtomicBool::new(false)).unwrap();
+                    self.browser.opened(folder, true);
+                } else {
+                    self.path.clear();
+                }
             }
             if let Some(out) = std::env::var_os("GESTORMEDIA_SCREENSHOTS") {
                 use eframe::icon_data::IconDataExt;
@@ -858,10 +965,18 @@ impl eframe::App for Desktop {
                     let path = PathBuf::from(out).join(format!(
                         "native-{}-{}.png",
                         std::process::id(),
-                        self.tab
+                        if self.tab == 1 && self.list_view {
+                            8
+                        } else {
+                            self.tab
+                        }
                     ));
                     std::fs::write(path, icon.to_png_bytes().unwrap()).unwrap();
-                    self.tab += 1;
+                    if self.tab == 1 && !self.list_view {
+                        self.list_view = true;
+                    } else {
+                        self.tab += 1;
+                    }
                 }
                 if self.smoke_frame % 4 == 2 {
                     ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()))
@@ -901,7 +1016,7 @@ impl eframe::App for Desktop {
                 self.scan()
             }
         }
-        let compact = ctx.screen_rect().width() < 830.;
+        let compact = ctx.screen_rect().width() < 830. || ctx.screen_rect().height() < 610.;
         TopBottomPanel::bottom("status")
             .frame(Frame::new().fill(CARD).inner_margin(10))
             .show(ctx, |ui| {
@@ -932,132 +1047,139 @@ impl eframe::App for Desktop {
                             self.cancel.store(true, Ordering::Relaxed)
                         }
                     } else {
-                        ui.label(RichText::new(&self.status).size(13.));
+                        ui.add(Label::new(RichText::new(&self.status).size(13.)).truncate())
+                            .on_hover_text(&self.status);
                     }
                 });
             });
         let mut nav = |ui: &mut Ui| {
             ui.add_enabled_ui(!busy, |ui| {
-                for (i, t) in TABS.iter().enumerate() {
-                    if !compact && i == 6 {
-                        ui.separator();
-                    }
-                    if compact {
-                        if ui.add(Button::new(*t).selected(i == self.tab)).clicked() {
-                            self.tab = i
+                if compact {
+                    ui.menu_button("Secciones", |ui| {
+                        ui.set_min_width(185.);
+                        for (i, t) in TABS.iter().enumerate() {
+                            if ui.selectable_label(self.tab == i, *t).clicked() {
+                                self.tab = i;
+                                ui.close_menu();
+                            }
                         }
-                    } else {
-                        let (rect, response) =
-                            ui.allocate_exact_size(vec2(ui.available_width(), 40.), Sense::click());
-                        let active = i == self.tab;
-                        let color = if active { Color32::WHITE } else { DIM };
-                        let p = ui.painter();
-                        let amt: f32 = if active { 1. } else { 0. };
-                        let hover = theme::transition(
-                            ctx,
-                            response.id.with("hover"),
-                            response.hovered(),
-                            self.prefs.motion && !self.smoke,
-                        );
-                        p.rect_filled(
-                            rect,
-                            12.,
-                            Color32::from_rgba_unmultiplied(
-                                123,
-                                128,
-                                246,
-                                (amt * 65. + hover * 24.
-                                    - if response.is_pointer_button_down_on() {
-                                        12.
-                                    } else {
-                                        0.
-                                    })
-                                .max(0.) as u8,
-                            ),
-                        );
-                        response.widget_info(|| {
-                            WidgetInfo::selected(
-                                WidgetType::SelectableLabel,
-                                response.enabled(),
-                                active,
-                                *t,
-                            )
-                        });
-                        if active || response.has_focus() {
-                            p.rect_stroke(
-                                rect.shrink(1.),
-                                12.,
-                                Stroke::new(
-                                    if response.has_focus() { 2_f32 } else { 1_f32 },
-                                    ACCENT.gamma_multiply(if response.has_focus() {
-                                        1.
-                                    } else {
-                                        0.55
-                                    }),
-                                ),
-                                StrokeKind::Inside,
+                    });
+                } else {
+                    for (i, t) in TABS.iter().enumerate() {
+                        if !compact && (i == 2 || i == 6) {
+                            if i == 6 {
+                                ui.add_space((ui.available_height() - 110.).max(0.));
+                            } else {
+                                ui.add_space(6.);
+                            }
+                            ui.separator();
+                        }
+                        {
+                            let (rect, response) = ui.allocate_exact_size(
+                                vec2(ui.available_width(), 40.),
+                                Sense::click(),
                             );
-                        }
-                        let c = rect.left_center() + vec2(20., 0.);
-                        let stroke = Stroke::new(1.6_f32, if active { ACCENT } else { DIM });
-                        match i {
-                            0 => {
+                            let active = i == self.tab;
+                            let color = if active { Color32::WHITE } else { DIM };
+                            let p = ui.painter();
+
+                            let hover = theme::transition(
+                                ctx,
+                                response.id.with("hover"),
+                                response.hovered(),
+                                self.prefs.motion && !self.smoke,
+                            );
+                            p.rect_filled(
+                                rect,
+                                12.,
+                                if active {
+                                    Color32::from_rgb(31, 65, 65)
+                                } else {
+                                    Color32::from_white_alpha((hover * 20.) as u8)
+                                },
+                            );
+                            response.widget_info(|| {
+                                WidgetInfo::selected(
+                                    WidgetType::SelectableLabel,
+                                    response.enabled(),
+                                    active,
+                                    *t,
+                                )
+                            });
+                            if response.has_focus() {
                                 p.rect_stroke(
-                                    Rect::from_center_size(c, vec2(18., 14.)),
-                                    3.,
-                                    stroke,
-                                    StrokeKind::Middle,
+                                    rect.shrink(1.),
+                                    12.,
+                                    Stroke::new(
+                                        if response.has_focus() { 2_f32 } else { 1_f32 },
+                                        ACCENT.gamma_multiply(if response.has_focus() {
+                                            1.
+                                        } else {
+                                            0.55
+                                        }),
+                                    ),
+                                    StrokeKind::Inside,
                                 );
-                                p.line_segment([c + vec2(-8., 1.), c + vec2(8., 1.)], stroke);
-                                p.circle_filled(c + vec2(5., 4.), 1.1, stroke.color);
                             }
-                            1 => {
-                                for (a, b) in [(-5., -5.), (-5., 5.), (5., 5.), (5., -5.)] {
+                            let c = rect.left_center() + vec2(20., 0.);
+                            let stroke = Stroke::new(1.6_f32, if active { ACCENT } else { DIM });
+                            match i {
+                                0 => {
                                     p.rect_stroke(
-                                        Rect::from_center_size(c + vec2(a, b), vec2(6., 6.)),
-                                        1.,
+                                        Rect::from_center_size(c, vec2(18., 14.)),
+                                        3.,
                                         stroke,
                                         StrokeKind::Middle,
                                     );
+                                    p.line_segment([c + vec2(-8., 1.), c + vec2(8., 1.)], stroke);
+                                    p.circle_filled(c + vec2(5., 4.), 1.1, stroke.color);
                                 }
-                            }
-                            2 => {
-                                p.line_segment(
-                                    [c + vec2(-6., 6.), c + vec2(6., -6.)],
-                                    Stroke::new(3_f32, stroke.color),
-                                );
-                                p.line_segment([c + vec2(-1., 8.), c + vec2(8., 8.)], stroke);
-                            }
-                            4..=6 => theme::icon(p, i, c, stroke),
-                            _ => {
-                                for off in [-3., 3.] {
-                                    p.rect_stroke(
-                                        Rect::from_center_size(c + vec2(off, off), vec2(11., 12.)),
-                                        2.,
-                                        stroke,
-                                        StrokeKind::Middle,
+                                1 => {
+                                    for (a, b) in [(-5., -5.), (-5., 5.), (5., 5.), (5., -5.)] {
+                                        p.rect_stroke(
+                                            Rect::from_center_size(c + vec2(a, b), vec2(6., 6.)),
+                                            1.,
+                                            stroke,
+                                            StrokeKind::Middle,
+                                        );
+                                    }
+                                }
+                                2 => {
+                                    p.line_segment(
+                                        [c + vec2(-6., 6.), c + vec2(6., -6.)],
+                                        Stroke::new(3_f32, stroke.color),
                                     );
+                                    p.line_segment([c + vec2(-1., 8.), c + vec2(8., 8.)], stroke);
+                                }
+                                4..=6 => theme::icon(p, i, c, stroke),
+                                _ => {
+                                    for off in [-3., 3.] {
+                                        p.rect_stroke(
+                                            Rect::from_center_size(
+                                                c + vec2(off, off),
+                                                vec2(11., 12.),
+                                            ),
+                                            2.,
+                                            stroke,
+                                            StrokeKind::Middle,
+                                        );
+                                    }
                                 }
                             }
-                        }
-                        p.text(
-                            rect.left_center() + vec2(42., 0.),
-                            Align2::LEFT_CENTER,
-                            *t,
-                            FontId::proportional(15.),
-                            color,
-                        );
-                        if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                            self.tab = i
+                            p.text(
+                                rect.left_center() + vec2(42., 0.),
+                                Align2::LEFT_CENTER,
+                                *t,
+                                FontId::proportional(15.),
+                                color,
+                            );
+                            if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                self.tab = i
+                            }
                         }
                     }
                 }
-                if !compact {
-                    ui.add_space(10.);
-                    ui.separator();
-                    ui.add_space(8.);
-                }
-                if ui.button("Deshacer lote").clicked() {
+                if self.tab == 2 && ui.button("Deshacer lote").clicked() {
                     self.start("Consultando historial", |_, _| {
                         let db = Store::for_command(&data()).map_err(|e| e.to_string())?;
                         let (_, mut batches) = db.page(0, 1).map_err(|e| e.to_string())?;
@@ -1078,7 +1200,7 @@ impl eframe::App for Desktop {
         };
         if compact {
             TopBottomPanel::top("tabs").show(ctx, |ui| {
-                ui.horizontal_wrapped(nav);
+                ui.horizontal(nav);
             });
         } else {
             SidePanel::left("nav")
@@ -1086,15 +1208,15 @@ impl eframe::App for Desktop {
                 .exact_width(204.)
                 .frame(
                     Frame::new()
-                        .fill(Color32::from_rgb(18, 25, 39))
-                        .inner_margin(20),
+                        .fill(Color32::from_rgb(21, 24, 29))
+                        .inner_margin(15),
                 )
                 .show(ctx, |ui| {
                     ui.add_space(10.);
                     ui.horizontal(|ui| {
                         let (rect, _) = ui.allocate_exact_size(vec2(27., 27.), Sense::hover());
                         let p = ui.painter();
-                        p.rect_filled(rect, 8., Color32::from_rgb(106, 93, 240));
+                        p.rect_filled(rect, 8., Color32::from_rgb(40, 158, 149));
                         let c = rect.center();
                         p.add(Shape::convex_polygon(
                             vec![c + vec2(-4., -7.), c + vec2(7., 0.), c + vec2(-4., 7.)],
@@ -1103,14 +1225,11 @@ impl eframe::App for Desktop {
                         ));
                         ui.label(RichText::new("GestorMedia").strong().size(19.));
                     });
-                    muted(ui, "2.0   /   Beta 1");
+
                     ui.add_space(12.);
                     ui.separator();
                     ui.add_space(10.);
                     nav(ui);
-                    ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
-                        muted(ui, "Biblioteca local")
-                    });
                 });
         }
         CentralPanel::default()
@@ -1121,7 +1240,11 @@ impl eframe::App for Desktop {
             )
             .show(ctx, |ui| {
                 ui.add_enabled_ui(!busy, |ui| {
-                    ui.label(RichText::new(TABS[self.tab]).strong().size(27.));
+                    ui.horizontal(|ui|{
+                   ui.label(RichText::new(TABS[self.tab]).font(FontId::new(if compact{22.}else{28.},theme::heading(ui))));
+                   if self.tab==0 && self.browser.current().is_some() {ui.with_layout(Layout::right_to_left(Align::Center),|ui|{if ui.button("Ver unidades").clicked(){self.browser=Default::default();}});}
+                });
+                if !compact && self.tab==0 && self.browser.current().is_none(){muted(ui,"Explora una unidad o analiza una carpeta para añadir sus vídeos a la biblioteca.");}
                     if let Some(s) = self.scan.as_ref().filter(|_| matches!(self.tab, 2 | 3 | 5)) {
                         ui.add(Label::new(RichText::new(&s.directory).color(DIM)).truncate())
                             .on_hover_text(&s.directory);
@@ -1138,7 +1261,7 @@ impl eframe::App for Desktop {
                     } else if self.tab == 1 && self.current.is_none() {
                         self.library(ui)
                     } else if self.tab == 2 {
-                        self.rename(ui)
+                        if compact {ScrollArea::vertical().id_salt("compact-rename").show(ui,|ui|self.rename(ui));}else{self.rename(ui)}
                     } else {
                         ScrollArea::vertical()
                             .id_salt(self.tab)
@@ -1213,7 +1336,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "GestorMedia 2.0 · Vista previa",
+        "GestorMedia 2.0",
         opts,
         Box::new(|cc| {
             if let Some(bytes) = std::env::var_os("WINDIR")
@@ -1228,11 +1351,25 @@ fn main() -> eframe::Result {
                     .get_mut(&FontFamily::Proportional)
                     .unwrap()
                     .insert(0, "ui".into());
+                if let Some(b) = std::env::var_os("WINDIR")
+                    .and_then(|d| std::fs::read(PathBuf::from(d).join("Fonts/seguisb.ttf")).ok())
+                {
+                    fonts
+                        .font_data
+                        .insert("semibold".into(), FontData::from_owned(b).into());
+                }
+                let mut names = fonts.families[&FontFamily::Proportional].clone();
+                if fonts.font_data.contains_key("semibold") {
+                    names.insert(0, "semibold".into());
+                }
+                fonts
+                    .families
+                    .insert(FontFamily::Name("title".into()), names);
                 cc.egui_ctx.set_fonts(fonts)
             }
             let mut style = (*cc.egui_ctx.style()).clone();
             style.spacing.interact_size.y = 30.;
-            style.spacing.text_edit_width = 220.;
+            style.spacing.text_edit_width = 215.;
             style.visuals = Visuals::dark();
             style.visuals.window_corner_radius = CornerRadius::same(14);
             style.visuals.selection.stroke = Stroke::new(1_f32, ACCENT);
@@ -1247,14 +1384,17 @@ fn main() -> eframe::Result {
             }
             style.visuals.panel_fill = CARD;
             style.visuals.window_fill = CARD;
-            style.visuals.extreme_bg_color = Color32::from_rgb(27, 33, 46);
+            style.visuals.extreme_bg_color = Color32::from_rgb(14, 17, 20);
             style.visuals.widgets.inactive.bg_stroke =
-                Stroke::new(1.0_f32, Color32::from_rgb(54, 64, 84));
+                Stroke::new(1.0_f32, Color32::from_rgb(55, 62, 69));
             style.visuals.widgets.inactive.bg_fill = LINE;
             style.visuals.widgets.inactive.weak_bg_fill = LINE;
-            style.visuals.selection.bg_fill = Color32::from_rgb(53, 52, 99);
+            style.visuals.selection.bg_fill = Color32::from_rgb(32, 82, 82);
             style.visuals.override_text_color = Some(Color32::from_rgb(231, 235, 245));
-            style.spacing.item_spacing = vec2(9., 9.);
+            style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, LINE);
+            style.visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(56, 65, 74);
+            style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT);
+            style.spacing.item_spacing = vec2(10., 9.);
             style.spacing.button_padding = vec2(11., 7.);
             style
                 .text_styles
@@ -1262,6 +1402,8 @@ fn main() -> eframe::Result {
             style
                 .text_styles
                 .insert(TextStyle::Button, FontId::proportional(14.));
+            style.interaction.tooltip_delay = 0.65;
+            style.spacing.scroll.floating_allocated_width = 5.;
             cc.egui_ctx.set_style(style);
             let mut app = Desktop {
                 pattern: "{nombre} S{temp:02}E{cap:02}.{ext}".into(),

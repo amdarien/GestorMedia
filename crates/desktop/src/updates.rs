@@ -63,7 +63,11 @@ impl Updates {
             format!(
                 "Versión {}   ·   {}",
                 env!("CARGO_PKG_VERSION"),
-                self.status
+                if self.status.is_empty() {
+                    "Sin comprobar"
+                } else {
+                    &self.status
+                }
             ),
         );
         ui.horizontal_wrapped(|ui| {
@@ -172,7 +176,7 @@ impl Updates {
                                 let f = self.installer.take().unwrap();
                                 if f.launch().is_ok() {
                                     self.open = false;
-                                    self.status = "Instalador abierto".into()
+                                    ctx.send_viewport_cmd(ViewportCommand::Close)
                                 } else {
                                     f.discard();
                                     self.status = "No se pudo iniciar el instalador".into()

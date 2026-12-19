@@ -1,17 +1,15 @@
 # GestorMedia
 
-Aplicación de escritorio para Windows que organiza películas, series y novelas almacenadas en discos locales. La interfaz usa React y TypeScript, y el motor de archivos usa Rust, SQLite y Tauri 2.
+Aplicación de escritorio para Windows que organiza películas, series y novelas almacenadas en discos locales. La versión 2.0.0 para Windows x64 usa Rust, egui y SQLite. [Descargar el instalador](https://fluxair.pages.dev/GestorMedia-2.0.0-Instalador.exe).
 
-## GestorMedia nativo 2.0.0-beta.1
-
-La versión estable sigue en la raíz del proyecto. La vista previa de Windows x64 se compila aparte desde `crates/desktop` y usa Rust con eframe y egui. Comparte el motor de archivos con la versión estable.
+## Compilar la aplicación nativa
 
 ```powershell
 cargo test --locked --manifest-path crates/desktop/Cargo.toml
 cargo build --release --locked --manifest-path crates/desktop/Cargo.toml
 ```
 
-Coloca el ejecutable en una carpeta propia con permisos de escritura. En **Mis discos** puedes explorar carpetas y abrir pestañas desde el menú contextual. **Analizar vídeos** incorpora la carpeta a la biblioteca SQLite. El filtro, el agrupamiento de temporadas y la comparación de duplicados funcionan sin conexión. La beta tiene su propia biblioteca e historial. No importa automáticamente los datos de la versión estable.
+Coloca el ejecutable en una carpeta propia con permisos de escritura. En **Mis discos** puedes explorar carpetas y abrir pestañas desde el menú contextual. **Analizar vídeos** incorpora la carpeta a la biblioteca SQLite. El filtro, el agrupamiento de temporadas y la comparación de duplicados funcionan sin conexión. Puedes cambiar entre galería y lista y abrir un vídeo con su reproductor asociado. Al iniciar por primera vez junto a Datos/catalog.sqlite3 se importan los vídeos indexados compatibles y las fichas reconocidas sin modificar el catálogo original. Revisa las preferencias y exclusiones antes de actualizar metadatos. Los perfiles, el historial y las operaciones pendientes de la versión 1 se mantienen separados. Completa las operaciones pendientes antes de actualizar.
 
 En **Configuración** puedes reducir el movimiento, guardar tu clave de TMDB, excluir carpetas de las consultas y comprobar actualizaciones. Sin clave, TVmaze permite identificar series. La búsqueda en línea envía el título o el identificador al proveedor. Las exclusiones de metadatos no afectan a la limpieza. En cada ficha puedes revisar los destinos antes de guardar el NFO y el cartel. La limpieza utiliza cuarentena y permite restaurar los archivos. Los traslados de vídeos conservan la estructura relativa de subcarpetas.
 
@@ -19,7 +17,15 @@ Para renombrar, analiza una sola carpeta y revisa los destinos en la vista previ
 
 Para generar el instalador independiente, copia el ejecutable compilado como `GestorMedia.exe` en una carpeta de entrega externa. Ejecuta `makensis /DBUILD=<ruta-absoluta-de-entrega> crates\desktop\installer.nsi` con NSIS 3. La desinstalación conserva los datos locales.
 
-## Biblioteca y temporadas
+## Publicar la versión nativa
+
+Con los repositorios limpios y la clave de publicación configurada, ejecuta `tools/Publish-Release.ps1 -Website <repositorio-web> -Installer <instalador>`. La versión se obtiene de `crates/desktop/Cargo.toml`. Revisa [los criterios de interfaz](DESIGN.md) y las pruebas antes de publicar.
+
+## Referencia histórica de la versión 1.x
+
+Las siguientes instrucciones describen el cliente Tauri anterior y sus herramientas de desarrollo.
+
+### Biblioteca y temporadas
 
 En **Mis discos**, elige una carpeta y pulsa **Actualizar inventario**. Abre **Biblioteca** para navegar por títulos y filtrar por género, reparto, año o ubicación.
 
@@ -41,14 +47,14 @@ Series/
 
 Para completar las fichas, configura tu propia clave de TMDB en **Configuración** y pulsa **Actualizar metadatos**. Las series también admiten TVmaze. Puedes revisar las coincidencias dudosas o corregir la ficha con un ID de IMDb.
 
-## Herramientas
+### Herramientas
 
 - **Renombrador** genera una vista previa, detecta conflictos, vincula subtítulos y permite deshacer el último lote.
 - **Inspector** muestra episodios ausentes, copias repetidas y archivos asociados.
 - **Duplicados** compara archivos y permite apartar las copias seleccionadas.
 - **Limpieza** busca nombres y extensiones como `.nfo`, `thumb.jpg` y `.trickplay`. Revisa la selección antes de enviarla a cuarentena. El borrado definitivo es irreversible.
 
-## Desarrollo en Windows x64
+### Desarrollo en Windows x64
 
 Instala Node.js 22.12 o posterior, npm, Rust estable con el entorno MSVC, las herramientas de compilación de Visual Studio para C++ con Windows SDK y WebView2. Consulta los [requisitos de Tauri](https://v2.tauri.app/start/prerequisites/).
 
@@ -67,7 +73,7 @@ npm.cmd run tauri -- build --bundles nsis
 
 El instalador se genera en `target/release/bundle/nsis/`.
 
-## Pruebas
+### Pruebas
 
 ```powershell
 cargo test --locked -p gestormedia-core -p gestormedia-app
@@ -77,7 +83,7 @@ npm.cmd run test:desktop
 
 La prueba de escritorio utiliza Microsoft Edge y archivos de muestra temporales. Las pruebas de metadatos simulan las respuestas de los proveedores. El módulo de actualización tiene una prueba independiente que requiere la variable `FLUXAIR_TEST_CATALOG` con la ruta a un catálogo de versiones firmado.
 
-## Rendimiento del renombrador
+### Rendimiento del renombrador
 
 En 1.9.6, Biblioteca reúne las temporadas en la ficha de la serie. Abre una temporada para consultar los capítulos. La vista normaliza prefijos de orden como «001» y distingue títulos numéricos en carpetas de películas. Para revisar el inventario existente, abre Mis discos y selecciona Actualizar inventario.
 
@@ -91,7 +97,7 @@ Desde la versión 1.9.5, aplicar un lote deja el historial anterior en SQLite. D
 cargo test -p gestormedia-core accumulated_history_timing -- --ignored --nocapture
 ```
 
-## Publicación de versiones
+### Publicación de versiones
 
 El código fuente se publica en la rama `main` de GestorMedia. El instalador y el catálogo de actualizaciones se distribuyen desde la web de FluxAir. La aplicación consulta el catálogo al arrancar y pide confirmación antes de descargar e instalar.
 
@@ -103,7 +109,7 @@ Para los responsables de publicación, se requiere PowerShell 7.3 o posterior, u
 
 El script publica el commit revisado, ejecuta la firma local del catálogo, comprueba las versiones, sube los dos archivos de la entrega a la web y verifica la descarga pública. No incluyas material privado de firma en ninguno de los repositorios.
 
-## Estructura del código
+### Estructura del código
 
 | Carpeta | Contenido |
 | --- | --- |
@@ -112,7 +118,7 @@ El script publica el commit revisado, ejecuta la firma local del catálogo, comp
 | `src/` | Interfaz, agrupación del catálogo y consultas de metadatos |
 | `tests/` | Pruebas de integración, interfaz y rendimiento |
 
-## Datos y privacidad
+### Datos y privacidad
 
 Usa una carpeta de instalación propia con permisos de escritura. GestorMedia protege su carpeta durante el escaneo y la limpieza. Antes de actualizar o trasladar una instalación, cierra la app y respalda `Datos/` y `Biblioteca/`. Contienen bases de datos, rutas de archivos, historial y fichas locales.
 
@@ -120,7 +126,7 @@ Las consultas de metadatos envían títulos o identificadores al proveedor elegi
 
 No publiques credenciales, datos de usuario, bibliotecas, registros ni copias de instalaciones.
 
-## Proveedores
+### Proveedores
 
 This product uses the TMDB API but is not endorsed or certified by TMDB.
 

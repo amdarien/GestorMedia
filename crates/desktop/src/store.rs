@@ -194,6 +194,71 @@ pub fn moved(db: &mut Connection, paths: &[(String, String)]) -> Result<()> {
     tx.commit()?;
     Ok(())
 }
+// The previous catalogue remains readable by the 1.x installation.
+pub fn import_previous(db: &mut Connection, dir: &Path) -> Result<()> {
+    let Some(parent) = dir.parent() else {
+        return Ok(());
+    };
+    let path = parent.join("catalog.sqlite3");
+    if !path.try_exists()? || db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? >= 1
+    {
+        return Ok(());
+    }
+    let old = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let tx = db.transaction()?;
+    let extensions = gestormedia_core::scanner::default_video_extensions();
+    {
+        let mut insert = tx.prepare("INSERT OR IGNORE INTO files VALUES(?,?,?)")?;
+        let mut query = old.prepare("SELECT payload FROM indexed WHERE pending=0")?;
+        for row in query.query_map([], |r| r.get::<_, String>(0))? {
+            let entry: gestormedia_core::inventory::Entry = serde_json::from_str(&row?)?;
+            let f = entry.file;
+            if entry.pending
+                || !extensions.contains(&f.extension.to_lowercase())
+                || norm(&f.parent_dir).contains(".gestormedia-cuarentena")
+            {
+                continue;
+            }
+            insert.execute(params![
+                norm(&f.full_path),
+                norm(&f.parent_dir),
+                serde_json::to_string(&f)?
+            ])?;
+        }
+    }
+    let mut q = old.prepare("SELECT id,data FROM metadata")?;
+    for row in q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        let (id, raw) = row?;
+        let Ok((series, name, year)) = serde_json::from_str::<(bool, String, String)>(&id) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            continue;
+        };
+        let Ok(info) = serde_json::from_value::<Meta>(value.get("info").unwrap_or(&value).clone())
+        else {
+            continue;
+        };
+        if info.title.trim().is_empty() {
+            continue;
+        }
+        let title = if !series && !year.is_empty() {
+            format!("{name} ({year})")
+        } else {
+            name
+        };
+        tx.execute(
+            "INSERT OR IGNORE INTO meta VALUES(?,?)",
+            params![
+                format!("{series}:{}", title.to_lowercase()),
+                serde_json::to_string(&info)?
+            ],
+        )?;
+    }
+    tx.execute_batch("PRAGMA user_version=1")?;
+    tx.commit()?;
+    Ok(())
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -238,6 +303,33 @@ mod tests {
                 extensions: scanner::default_video_extensions(),
             })
         };
+        let old_dir = dir.join("old");
+        fs::create_dir(&old_dir)?;
+        let old = Connection::open(old_dir.join("catalog.sqlite3"))?;
+        old.execute_batch("CREATE TABLE indexed(payload TEXT,pending INTEGER); CREATE TABLE metadata(id TEXT,data TEXT);")?;
+        let entry = inventory::Entry {
+            pending: false,
+            file: scan(&first)?.files.remove(0),
+            nfo: None,
+        };
+        old.execute(
+            "INSERT INTO indexed VALUES(?,0)",
+            [serde_json::to_string(&entry)?],
+        )?;
+        old.execute(
+            "INSERT INTO metadata VALUES(?,?)",
+            params![r#"[true,"costa", ""]"#, r#"{"info":{"title":"Costa"}}"#],
+        )?;
+        let native = old_dir.join("Nativo");
+        let mut target = db(&native)?;
+        import_previous(&mut target, &native)?;
+        assert_eq!(load(&target)?.files.len(), 1);
+        assert_eq!(load(&target)?.info["true:costa"].title, "Costa");
+        target.execute("DELETE FROM files", [])?;
+        import_previous(&mut target, &native)?;
+        assert!(load(&target)?.files.is_empty());
+        drop(target);
+        drop(old);
         let mut conn = db(&data)?;
         let a = index(&mut conn, &scan(&first)?, true)?;
         let id = key(&a.works[0]);

@@ -110,7 +110,7 @@ impl Desktop {
         let width = ((ui.available_width() - 12. - (cols - 1) as f32 * 13.) / cols as f32)
             .floor()
             .min(220.);
-        let height = width * 1.12 + 80.;
+        let height = width * 1.31 + 80.;
         if self.visible.is_empty() {
             card().show(ui, |ui| {
                 if self.library_data.works.is_empty() {
@@ -155,9 +155,9 @@ impl Desktop {
                                 rect,
                                 17.,
                                 Color32::from_rgba_unmultiplied(
-                                    38,
-                                    50,
-                                    75,
+                                    34,
+                                    39,
+                                    46,
                                     (196. + 50. * hover
                                         - if response.is_pointer_button_down_on() {
                                             30.
@@ -194,47 +194,54 @@ impl Desktop {
                                 );
                             } else {
                                 let seed = hash(&key);
-                                let colors = [
-                                    (80, 103, 176),
-                                    (62, 133, 140),
-                                    (165, 94, 100),
-                                    (123, 93, 176),
-                                    (186, 126, 72),
+                                let palette = [
+                                    (114, 196, 203),
+                                    (240, 161, 119),
+                                    (183, 151, 221),
+                                    (222, 189, 109),
+                                    (112, 166, 227),
+                                    (224, 134, 159),
+                                    (133, 203, 165),
                                 ];
-                                let (a, b, c) = colors[seed as usize % colors.len()];
-                                let tint = Color32::from_rgb(a, b, c);
-                                p.rect_filled(art, 12., tint);
-                                let cp = p.with_clip_rect(art.shrink(2.).intersect(p.clip_rect()));
-                                let origin = art.min
-                                    + vec2(
-                                        art.width() * if seed % 2 == 0 { 0.38 } else { 0.62 },
-                                        art.height() * 0.38,
+                                let (a, b, c) = palette[seed as usize % palette.len()];
+                                let ink = Color32::from_rgb(a, b, c);
+                                p.rect_filled(art, 12., Color32::from_rgb(a / 4, b / 4, c / 4));
+                                let q = p.with_clip_rect(art.shrink(4.).intersect(p.clip_rect()));
+                                let unit = art.width();
+                                let side = if seed & 8 == 0 { 1. } else { -1. };
+                                for j in 0..22 {
+                                    let t = j as f32 / 22.;
+                                    let center = art.center()
+                                        + vec2(side * (0.37 - t * 0.7), 0.46 + t * 0.26) * unit;
+                                    let radius = (0.41 + t * 0.18) * unit;
+                                    q.circle_stroke(
+                                        center,
+                                        radius,
+                                        Stroke::new(1.25_f32, ink.gamma_multiply(0.84 - 0.54 * t)),
                                     );
-                                cp.circle_filled(
-                                    origin,
-                                    art.width() * 0.215,
-                                    Color32::from_rgb(255, 223, 174),
-                                );
-                                for n in 0..3 {
-                                    let top = art.height() * (0.44 + n as f32 * 0.14);
-                                    let shift = (seed % 37) as f32 + n as f32 * 1.8;
-                                    for x in 0..100 {
-                                        let t = x as f32 / 99.;
-                                        let y = top + art.height() * 0.115 * (t * 4. + shift).sin();
-                                        let pt = art.min + vec2(art.width() * t, y);
-                                        cp.line_segment(
-                                            [pt, pos2(pt.x, art.bottom() - 2.)],
-                                            Stroke::new(art.width() / 97. + 1., {
-                                                let rate = 0.69 - 0.21 * n as f32;
-                                                Color32::from_rgb(
-                                                    (a as f32 * rate) as u8,
-                                                    (b as f32 * rate) as u8,
-                                                    (c as f32 * rate) as u8,
-                                                )
-                                            }),
-                                        );
-                                    }
                                 }
+                                let mut monogram = title
+                                    .split_whitespace()
+                                    .filter(|s| !s.starts_with('('))
+                                    .take(2)
+                                    .filter_map(|s| s.chars().next())
+                                    .collect::<String>()
+                                    .to_uppercase();
+                                if let Some(number) = title.split_whitespace().next().filter(|n| {
+                                    n.len() <= 3 && n.chars().all(|c| c.is_ascii_digit())
+                                }) {
+                                    monogram = number.into();
+                                }
+                                q.text(
+                                    art.center() - vec2(0., unit * 0.12),
+                                    Align2::CENTER_CENTER,
+                                    &monogram,
+                                    FontId::new(
+                                        unit * if monogram.len() > 2 { 0.33 } else { 0.44 },
+                                        theme::heading(ui),
+                                    ),
+                                    ink,
+                                );
                             }
                             let badge = Rect::from_min_size(
                                 art.min + vec2(10., 10.),
@@ -254,7 +261,7 @@ impl Desktop {
                                 rect.left_bottom() + vec2(15., -57.),
                                 Align2::LEFT_TOP,
                                 title,
-                                FontId::proportional(17.),
+                                FontId::new(16., theme::heading(ui)),
                                 Color32::WHITE,
                             );
                             let count: usize = work.seasons.values().map(Vec::len).sum();
@@ -262,7 +269,13 @@ impl Desktop {
                                 format!("{} temp.   ·   {} vídeos", work.seasons.len(), count)
                             } else {
                                 meta.filter(|m| !m.genre.is_empty()).map_or_else(
-                                    || format!("Archivos   {count}"),
+                                    || {
+                                        if count == 1 {
+                                            "1 archivo".into()
+                                        } else {
+                                            format!("{count} archivos")
+                                        }
+                                    },
                                     |m| m.genre.clone(),
                                 )
                             };

@@ -118,6 +118,15 @@ pub fn suggested(scan: &ScanResult) -> String {
         name
     }
 }
+pub fn multiple_seasons(scan: &ScanResult) -> bool {
+    let mut seasons = scan.files.iter().filter_map(|f| f.detected.season);
+    if let Some(first) = seasons.next() {
+        seasons.any(|s| s != first)
+    } else {
+        false
+    }
+}
+
 pub fn request(
     scan: &ScanResult,
     title: String,
@@ -133,7 +142,7 @@ pub fn request(
         default_season: season,
         default_name: title,
         use_batch_name: true,
-        use_batch_season: true,
+        use_batch_season: !multiple_seasons(scan),
         numbering_mode: if sequential {
             NumberingMode::SequentialOnly
         } else {
@@ -269,6 +278,19 @@ mod tests {
             .iter()
             .any(|w| w.title == "Puerto" && w.seasons.len() == 8));
         assert!(works.iter().any(|w| w.title == "211 (2018)" && !w.series));
+        add("Mixta", "Puerto S01E01.mp4");
+        add("Mixta", "Puerto S02E01.mp4");
+        let mixed = scan(&root.join("Mixta"));
+        let preview = build_preview(&request(
+            &mixed,
+            "Puerto".into(),
+            "{nombre} S{temp:02}E{cap:02}.{ext}".into(),
+            1,
+            false,
+            &[true, true],
+        ));
+        assert_eq!(preview.conflict_count, 0);
+        assert_eq!(preview.items[1].target_name, "Puerto S02E01.mp4");
         let batch = scan(&root.join("Series/Puerto T1"));
         add("Series/Puerto T1", "1x01 - Inicio.es.srt");
         let mut req = request(

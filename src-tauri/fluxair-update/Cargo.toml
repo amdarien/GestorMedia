@@ -1,0 +1,11 @@
+[package]
+name="fluxair-update"
+version="0.1.0"
+edition="2021"
+[dependencies]
+ureq={version="3.6",default-features=false,features=["rustls"]}
+ed25519-dalek="2.2"
+sha2="0.10"
+semver="1"
+serde_json="1"
+windows-sys={version="0.61",features=["Win32_UI_WindowsAndMessaging"]}

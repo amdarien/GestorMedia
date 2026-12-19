@@ -1,0 +1,11 @@
+pub mod cleanup;
+pub mod duplicates;
+pub mod history;
+pub mod inventory;
+pub mod modules;
+pub mod parser;
+pub mod renamer;
+pub mod scanner;
+pub mod shelf;
+pub mod template;
+pub mod transfer;

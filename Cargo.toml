@@ -1,0 +1,9 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/gestormedia-core",
+    "src-tauri",
+]
+
+[profile.release.package.rfd]
+opt-level = 2

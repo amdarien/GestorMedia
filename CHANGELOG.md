@@ -1,5 +1,8 @@
 # Novedades de GestorMedia
 
+## 2.0.7 · Bibliotecas grandes
+- Actualización incremental al analizar carpetas y renombrar. La búsqueda reutiliza texto normalizado. La confirmación vuelve a comprobar los destinos una sola vez.
+
 ## 2.0.6 · Rendimiento
 - Sigue el consumo de CPU y memoria del equipo y de GestorMedia, el espacio por disco y los tiempos de cada tarea.
 

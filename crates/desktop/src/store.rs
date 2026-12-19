@@ -101,11 +101,106 @@ pub fn key(w: &model::Work) -> String {
 }
 #[derive(Default)]
 pub struct Collection {
+    pub paths: Vec<String>,
+    pub search: Vec<String>,
     pub files: Vec<ScannedFile>,
     pub info: BTreeMap<String, Meta>,
     pub works: Vec<model::Work>,
 }
+pub enum Update {
+    Full(Collection),
+    Delta(std::collections::HashSet<String>, Vec<ScannedFile>),
+}
 impl Collection {
+    pub fn reindex(&mut self) {
+        self.search = self
+            .works
+            .iter()
+            .map(|w| {
+                let mut text = w.title.to_lowercase();
+                if let Some(m) = self.info.get(&key(w)) {
+                    for t in [&m.genre, &m.cast, &m.title, &m.year, &m.imdb, &m.original] {
+                        text.push('\n');
+                        text.push_str(&t.to_lowercase());
+                    }
+                }
+                text
+            })
+            .collect();
+    }
+    pub fn update(&mut self, change: Update) {
+        let Update::Delta(mut remove, added) = change else {
+            if let Update::Full(c) = change {
+                *self = c;
+            }
+            return;
+        };
+        remove.extend(added.iter().map(|f| norm(&f.full_path)));
+        if remove.is_empty() {
+            return;
+        }
+        let mut remap = Vec::with_capacity(self.paths.len());
+        let mut kept = 0;
+        self.paths.retain(|p| {
+            let keep = !remove.contains(p);
+            remap.push(keep.then_some(kept));
+            kept += usize::from(keep);
+            keep
+        });
+        let mut i = 0;
+        self.files.retain(|_| {
+            i += 1;
+            remap[i - 1].is_some()
+        });
+        self.works.retain_mut(|w| {
+            w.seasons.retain(|_, ids| {
+                ids.retain_mut(|i| {
+                    if let Some(new) = remap[*i] {
+                        *i = new;
+                        true
+                    } else {
+                        false
+                    }
+                });
+                !ids.is_empty()
+            });
+            !w.seasons.is_empty()
+        });
+        let mut incoming = model::group(&added);
+        self.paths.extend(added.iter().map(|f| norm(&f.full_path)));
+        self.files.extend(added);
+        for w in &mut incoming {
+            for id in w.seasons.values_mut().flatten() {
+                *id += kept
+            }
+        }
+        if !incoming.is_empty() {
+            let mut combined = std::collections::BTreeMap::new();
+            for w in self.works.drain(..).chain(incoming) {
+                let k = (w.title.to_lowercase(), w.series);
+                match combined.entry(k) {
+                    std::collections::btree_map::Entry::Vacant(e) => {
+                        e.insert(w);
+                    }
+                    std::collections::btree_map::Entry::Occupied(mut e) => {
+                        for (season, mut ids) in w.seasons {
+                            let dst = e.get_mut().seasons.entry(season).or_default();
+                            dst.append(&mut ids);
+                            dst.sort_by(|&a, &b| {
+                                self.files[a]
+                                    .detected
+                                    .episode
+                                    .cmp(&self.files[b].detected.episode)
+                                    .then_with(|| self.paths[a].cmp(&self.paths[b]))
+                            });
+                        }
+                    }
+                }
+            }
+            self.works = combined.into_values().collect();
+        }
+        self.reindex();
+    }
     pub fn local(&self, w: &model::Work, prefs: &Settings) -> bool {
         w.seasons
             .values()
@@ -125,6 +220,8 @@ pub fn load(db: &Connection) -> Result<Collection> {
         let (id, text) = row?;
         out.info.insert(id, serde_json::from_str(&text)?);
     }
+    out.paths = out.files.iter().map(|f| norm(&f.full_path)).collect();
+    out.reindex();
     Ok(out)
 }
 pub fn record(db: &Connection, id: &str, info: &Meta) -> Result<()> {
@@ -134,10 +231,17 @@ pub fn record(db: &Connection, id: &str, info: &Meta) -> Result<()> {
     )?;
     Ok(())
 }
-pub fn index(db: &mut Connection, scan: &ScanResult, recursive: bool) -> Result<Collection> {
+pub fn index(db: &mut Connection, scan: &ScanResult, recursive: bool) -> Result<Update> {
     let tx = db.transaction()?;
     let root = norm(&scan.directory);
+    let mut removed = std::collections::HashSet::new();
     if scan.warnings.is_empty() {
+        if !recursive {
+            let mut q = tx.prepare("SELECT path FROM files WHERE parent=?")?;
+            for r in q.query_map([&root], |r| r.get::<_, String>(0))? {
+                removed.insert(r?);
+            }
+        }
         tx.execute(
             "DELETE FROM files WHERE parent=?1 OR (?2 AND instr(parent,?3)=1)",
             params![root, recursive, format!("{root}\\")],
@@ -154,9 +258,14 @@ pub fn index(db: &mut Connection, scan: &ScanResult, recursive: bool) -> Result<
         }
     }
     tx.commit()?;
-    load(db)
+    if recursive || scan.files.len() > 512 {
+        load(db).map(Update::Full)
+    } else {
+        Ok(Update::Delta(removed, scan.files.clone()))
+    }
 }
-pub fn moved(db: &mut Connection, paths: &[(String, String)]) -> Result<()> {
+pub fn moved(db: &mut Connection, paths: &[(String, String)]) -> Result<Update> {
+    let mut removed = std::collections::HashSet::new();
     let tx = db.transaction()?;
     let mut pending = vec![];
     for (a, b) in paths {
@@ -186,11 +295,12 @@ pub fn moved(db: &mut Connection, paths: &[(String, String)]) -> Result<()> {
             f.detected = parser::parse_media_filename(path);
             f.episode_end = parser::episode_range(&f.stem).map(|r| r.1);
             f.signature = history::signature(path)?;
-            tx.execute("DELETE FROM files WHERE path=?", [old])?;
+            tx.execute("DELETE FROM files WHERE path=?", [&old])?;
+            removed.insert(old);
             pending.push(f);
         }
     }
-    for f in pending {
+    for f in &pending {
         tx.execute(
             "INSERT OR REPLACE INTO files VALUES(?,?,?)",
             params![
@@ -201,7 +311,7 @@ pub fn moved(db: &mut Connection, paths: &[(String, String)]) -> Result<()> {
         )?;
     }
     tx.commit()?;
-    Ok(())
+    Ok(Update::Delta(removed, pending))
 }
 // The previous catalogue remains readable by the 1.x installation.
 pub fn import_previous(db: &mut Connection, dir: &Path) -> Result<()> {
@@ -340,7 +450,9 @@ mod tests {
         drop(target);
         drop(old);
         let mut conn = db(&data)?;
-        let a = index(&mut conn, &scan(&first)?, true)?;
+        let mut a = Collection::default();
+        a.update(index(&mut conn, &scan(&first)?, false)?);
+        assert_eq!(a.works.len(), load(&conn)?.works.len());
         let id = key(&a.works[0]);
         record(
             &conn,
@@ -354,7 +466,7 @@ mod tests {
         index(&mut conn, &scan(&other)?, true)?;
         drop(conn);
         let mut conn = db(&data)?;
-        let both = load(&conn)?;
+        let mut both = load(&conn)?;
         assert_eq!(both.works.len(), 2);
         assert_eq!(both.info[&id].genre, "Drama");
         let hit = cleanup::search(&first, vec![".nfo".into()], &|| true, &|_, _, _| {})?
@@ -373,10 +485,12 @@ mod tests {
             stamp: history::signature(&film)?,
         };
         transfer::run(&data, vec![item], String::new(), "start".into(), &|| true)?;
-        moved(
+        both.update(moved(
             &mut conn,
             &[(film.display().to_string(), to.display().to_string())],
-        )?;
+        )?);
+        assert_eq!(both.search, load(&conn)?.search);
+        assert!(both.files.iter().any(|f| Path::new(&f.full_path) == to));
         assert!(load(&conn)?
             .files
             .iter()
@@ -395,4 +509,62 @@ mod tests {
         fs::remove_dir_all(dir)?;
         Ok(())
     }
+}
+#[cfg(test)]
+#[test]
+fn incremental_catalogue_matches_full_load() -> Result<()> {
+    let root = std::env::temp_dir().join(format!("gm-delta-{}", std::process::id()));
+    let mut conn = db(&root)?;
+    let mut scan = ScanResult {
+        directory: "Media".into(),
+        folder_name: "Media".into(),
+        files: Vec::new(),
+        warnings: Vec::new(),
+        suggested_title: String::new(),
+        suggested_season: 1,
+    };
+    for i in 0..20000 {
+        let stem = format!("Colección {i:05}");
+        let name = format!("{stem}.mp4");
+        scan.files.push(ScannedFile {
+            id: i.to_string(),
+            full_path: format!("Media/{name}"),
+            parent_dir: "Media".into(),
+            file_name: name,
+            stem: stem.clone(),
+            extension: "mp4".into(),
+            signature: String::new(),
+            episode_end: None,
+            modified: 0,
+            size_bytes: 0,
+            detected: parser::ParsedMediaInfo {
+                name: stem,
+                season: None,
+                episode: None,
+            },
+        });
+    }
+    let mut live = Collection::default();
+    live.update(index(&mut conn, &scan, true)?);
+    scan.files.truncate(20);
+    scan.warnings.push("Lectura parcial".into());
+    let start = std::time::Instant::now();
+    live.update(index(&mut conn, &scan, false)?);
+    let delta = start.elapsed();
+    let start = std::time::Instant::now();
+    let fresh = load(&conn)?;
+    eprintln!(
+        "20/20000 incremental {:?}, recarga {:?}",
+        delta,
+        start.elapsed()
+    );
+    assert_eq!(live.search, fresh.search);
+    assert_eq!(live.files.len(), 20000);
+    scan.warnings.clear();
+    live.update(index(&mut conn, &scan, false)?);
+    assert_eq!(live.search, load(&conn)?.search);
+    assert_eq!(live.files.len(), 20);
+    drop(conn);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
 }

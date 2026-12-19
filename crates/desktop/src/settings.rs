@@ -261,6 +261,7 @@ impl Desktop {
             match store::db(&data()).and_then(|db| store::record(&db, &key, &self.edit)) {
                 Ok(()) => {
                     self.library_data.info.insert(key, self.edit.clone());
+                    self.library_data.reindex();
                     self.status = "Ficha guardada".into();
                     self.filter()
                 }

@@ -192,7 +192,28 @@ impl Store {
     }
 
     pub fn apply(&mut self, req: &RenamePreviewRequest) -> io::Result<ApplyRenameResult> {
-        let mut result = prepare(&build_preview(req), &req.pattern).map_err(io::Error::other)?;
+        self.apply_checked(req, None)
+    }
+    pub fn apply_checked(
+        &mut self,
+        req: &RenamePreviewRequest,
+        expected: Option<&super::renamer::RenamePreviewResult>,
+    ) -> io::Result<ApplyRenameResult> {
+        let actual = build_preview(req);
+        if let Some(preview) = expected {
+            if !actual.can_apply
+                || actual
+                    .items
+                    .iter()
+                    .map(|f| (&f.target_path, &f.status))
+                    .ne(preview.items.iter().map(|f| (&f.target_path, &f.status)))
+            {
+                return Err(io::Error::other(
+                    "La carpeta cambió. Repite la vista previa.",
+                ));
+            }
+        }
+        let mut result = prepare(&actual, &req.pattern).map_err(io::Error::other)?;
         let signatures: HashMap<_, _> = req
             .items
             .iter()

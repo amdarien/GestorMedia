@@ -78,7 +78,7 @@ enum Event {
     Folder(Option<PathBuf>),
     ScanFolder(Option<PathBuf>),
     Progress(usize, usize),
-    Scan(ScanResult, store::Collection, bool),
+    Scan(ScanResult, store::Update, bool),
     Init(
         Vec<Drive>,
         store::Collection,
@@ -90,7 +90,7 @@ enum Event {
     Tool(tools::Output),
     Preview(Box<RenamePreviewRequest>, RenamePreviewResult),
     Duplicates(duplicates::Report),
-    Changed(usize, String, Option<store::Collection>),
+    Changed(usize, String, Option<store::Update>),
 
     Error(String),
 }
@@ -211,11 +211,7 @@ impl Desktop {
                 return Err("Análisis cancelado".into());
             }
             let library = if smoke {
-                store::Collection {
-                    works: model::group(&s.files),
-                    files: s.files.clone(),
-                    ..Default::default()
-                }
+                store::Update::Delta(Default::default(), s.files.clone())
             } else {
                 store::index(
                     &mut store::db(&data()).map_err(|e| e.to_string())?,
@@ -234,15 +230,9 @@ impl Desktop {
             .works
             .iter()
             .enumerate()
-            .filter(|(_, w)| {
+            .filter(|(i, w)| {
                 (self.filter == 0 || self.filter == if w.series { 2 } else { 1 })
-                    && (q.is_empty()
-                        || w.title.to_lowercase().contains(&q)
-                        || self.library_data.info.get(&store::key(w)).is_some_and(|m| {
-                            [&m.genre, &m.cast, &m.title, &m.year, &m.imdb]
-                                .iter()
-                                .any(|v| v.to_lowercase().contains(&q))
-                        }))
+                    && (q.is_empty() || self.library_data.search[*i].contains(&q))
             })
             .map(|(i, _)| i)
             .collect();
@@ -307,10 +297,11 @@ impl Desktop {
                 Event::Tool(output) => self.tool_result(output),
                 Event::Scan(s, library, recursive) => {
                     self.scanned_subfolders = recursive;
+                    self.library_data.update(library);
                     self.status = format!(
                         "Vídeos  {}     ·     Títulos  {}     ·     Avisos  {}     ·     {ms} ms",
                         s.files.len(),
-                        library.works.len(),
+                        self.library_data.works.len(),
                         s.warnings.len()
                     );
                     self.title = model::suggested(&s);
@@ -321,7 +312,6 @@ impl Desktop {
                     self.corrections = vec![String::new(); s.files.len()];
                     self.journal.open = false;
                     self.scan = Some(s);
-                    self.library_data = library;
                     self.search.clear();
                     self.current = None;
                     self.filter = 0;
@@ -355,7 +345,9 @@ impl Desktop {
                     self.browser = browser::Browser::default();
                     self.scan = None;
                     self.preview = None;
-                    self.library_data = library.unwrap_or_default();
+                    if let Some(change) = library {
+                        self.library_data.update(change);
+                    }
                     self.current = None;
                     self.filter();
                     self.dups = None;
@@ -395,17 +387,9 @@ impl Desktop {
                     )
                 } else {
                     let (req, preview) = prepared.ok_or("Revisa la vista previa")?;
-                    let actual = renamer::build_preview(&req);
-                    if !actual.can_apply
-                        || actual
-                            .items
-                            .iter()
-                            .map(|f| (&f.target_path, &f.status))
-                            .ne(preview.items.iter().map(|f| (&f.target_path, &f.status)))
-                    {
-                        return Err("La carpeta cambió. Repite la vista previa.".into());
-                    }
-                    let result = db.apply(&req).map_err(|e| e.to_string())?;
+                    let result = db
+                        .apply_checked(&req, Some(&preview))
+                        .map_err(|e| e.to_string())?;
                     (
                         result.renamed_count,
                         result
@@ -421,10 +405,7 @@ impl Desktop {
         )
     }
     fn after_move(n: usize, paths: &[(String, String)]) -> Event {
-        let result = store::db(&data()).and_then(|mut db| {
-            store::moved(&mut db, paths)?;
-            store::load(&db)
-        });
+        let result = store::db(&data()).and_then(|mut db| store::moved(&mut db, paths));
         match result{Ok(library)=>Event::Changed(n,format!("{n} archivos actualizados"),Some(library)),Err(e)=>Event::Changed(n,format!("{n} archivos actualizados. Repite el análisis para refrescar la biblioteca. {e}"),None)}
     }
     fn disks(&mut self, ui: &mut Ui) {

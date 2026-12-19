@@ -13,6 +13,9 @@
 !/src/
 !/src-tauri/
 !/tests/
+!/tools/
+/tools/*
+!/tools/Publish-Release.ps1
 
 /src-tauri/gen/
 /src-tauri/target/

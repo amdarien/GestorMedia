@@ -1,0 +1,80 @@
+#requires -Version 7.3
+param(
+    [Parameter(Mandatory)][string]$Website,
+    [Parameter(Mandatory)][string]$Installer
+)
+$ErrorActionPreference='Stop'
+$PSNativeCommandUseErrorActionPreference=$true
+$source=(Resolve-Path "$PSScriptRoot/..").Path
+$web=(Resolve-Path -LiteralPath $Website).Path
+$exe=Get-Item -LiteralPath $Installer
+$version=(Get-Content -Raw -LiteralPath "$source/src-tauri/tauri.conf.json" | ConvertFrom-Json).version
+$name="GestorMedia-${version}-Instalador.exe"
+$site='https://fluxair.pages.dev'
+if($version -notmatch '^\d+\.\d+\.\d+$' -or $exe.Name -cne $name -or $exe.VersionInfo.ProductVersion -ne $version){
+    throw "El instalador debe corresponder a la versión $version y llamarse $name"
+}
+$hash=(Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash
+
+function Assert-ReleaseRepository([string]$directory,[string]$project){
+    $expected="https://github.com/amdarien/$project.git"
+    if((git -C $directory remote get-url --push origin) -ne $expected -or
+       (git -C $directory remote get-url origin) -ne $expected -or
+       (git -C $directory branch --show-current) -ne 'main' -or
+       (git -C $directory status --porcelain)){
+        throw "Revisa la rama, el origen y los cambios pendientes de $project."
+    }
+    git -C $directory fetch --no-tags origin main
+    git -C $directory merge-base --is-ancestor origin/main HEAD
+}
+Assert-ReleaseRepository $source 'GestorMedia'
+Assert-ReleaseRepository $web 'webfluxairenterprise'
+if((git -C $web rev-parse HEAD) -ne (git -C $web rev-parse origin/main)){
+    throw 'La web tiene cambios locales sin publicar.'
+}
+if((Get-FileHash "$source/src-tauri/fluxair-update/src/public.bin").Hash -ne (Get-FileHash "$web/updater/src/public.bin").Hash){
+    throw 'La clave pública de la aplicación y la de la web difieren.'
+}
+$catalogPath="$web/public/versions.json"
+$latest=(Get-Content -Raw -LiteralPath $catalogPath | ConvertFrom-Json).media.releases[0]
+if([version]$latest.version -gt [version]$version){throw 'Ya hay una versión posterior.'}
+if($latest.version -eq $version -and ($latest.sha256 -ne $hash -or $latest.url -ne $name)){
+    throw 'Esa versión ya tiene otro instalador. Incrementa la versión.'
+}
+
+# Only publish an already reviewed source commit. Never stage a workspace.
+git -C $source push origin HEAD:refs/heads/main
+Push-Location -LiteralPath $web
+try{
+    if($latest.version -ne $version){
+        & ./tools/release.ps1 media $version $exe.FullName
+        node tools/check.cjs
+        git add -- public/versions.json "public/$name"
+        git commit --only -m "Publica GestorMedia $version para Windows x64" -- public/versions.json "public/$name"
+        git push origin HEAD:refs/heads/main
+    }else{node tools/check.cjs}
+}finally{Pop-Location}
+
+# Check the same URL the Windows updater requests, including the downloaded bytes.
+$temp=New-TemporaryFile
+try{
+    for($i=0;$i -lt 30;$i++){
+        try{
+            $remote=(Invoke-RestMethod "$site/versions.json" -TimeoutSec 15).media.releases[0]
+            if($remote.version -eq $version){
+                $signed=(Get-Content -Raw -LiteralPath $catalogPath|ConvertFrom-Json).media.releases[0]
+                if($remote.url -cne $name -or $remote.sha256 -cne $hash -or $remote.signature -cne $signed.signature -or $remote.platform -ne 'Windows x64'){
+                    throw 'La ficha publicada no coincide con la versión firmada.'
+                }
+                Invoke-WebRequest "$site/$name" -OutFile $temp.FullName -TimeoutSec 60
+                if((Get-FileHash $temp.FullName).Hash -ne $hash){throw 'El archivo público no coincide.'}
+                Write-Output "Verificado $site/$name"
+                return
+            }
+        }catch [System.Net.Http.HttpRequestException],[System.Threading.Tasks.TaskCanceledException],[Microsoft.PowerShell.Commands.HttpResponseException]{
+            Write-Warning 'La web aún no responde. Se volverá a comprobar.'
+        }
+        Start-Sleep -Seconds 6
+    }
+    throw 'No se ha podido confirmar la publicación en Cloudflare Pages.'
+}finally{Remove-Item -LiteralPath $temp.FullName}

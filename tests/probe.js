@@ -19,8 +19,9 @@ try{
  await until(()=>document.querySelector(".season summary")?.textContent.includes("Temporada 1 · 6 capítulos"));
  if(document.querySelectorAll(".season .drive").length!==6)throw Error("Missing episodes");
  document.querySelector(".work-modal").close();
- await wait(150);
+ await until(()=>!document.querySelector(".work-modal fieldset"));
  tile("Costa Norte").click();
+ await until(()=>document.querySelector(".work-modal h2")?.textContent.includes("Costa Norte"));
  await until(()=>document.querySelector(".gap-note")?.textContent.includes("faltantes 2"));
  const request={id:"demo",series:true,title:"Costa Norte",original:"",year:"",genre:"Drama",cast:"",director:"",plot:"",imdb:"",keep:false,locations:scan.entries.filter(e=>e.file.extension==="mp4"&&e.file.parentDir===root).map(({file:f})=>({path:f.fullPath,stamp:f.signature,episode:f.detected.episode,season:1}))};
  const warnings=await call("shelf_sync",{requests:[request]});
@@ -38,6 +39,21 @@ try{
  if(row.path!==nfo.fullPath)throw Error("Wrong quarantine path");
  const result=await call("cleanup",{items:[[row.id,""]],action:"restore"});
  if(result.length)throw Error(result.join(" "));
+ const files=scan.entries.map(e=>e.file).filter(f=>f.extension==="mp4"&&f.parentDir===root);
+ const batchIds=[];
+ for(const f of files){
+   const item={id:f.id,sourcePath:f.fullPath,signature:f.signature,enabled:true,detectedName:f.detected.name,detectedEpisode:f.detected.episode,detectedSeason:1};
+   const request={items:[item],pattern:"{temp}-{cap}-{nombre}.{ext}",defaultSeason:1,defaultName:"Costa Norte",useBatchName:true,useBatchSeason:true,numberingMode:"detected_or_sequential",startNumber:1,caseMode:"smart_title",findText:"",replaceText:""};
+   const result=await call("apply_rename",{request});
+   batchIds.unshift(result.batch.batchId);
+ }
+ if(batchIds.length!==2)throw Error("Expected two independent batches");
+ for(const offset of [0,1]){
+   const [total,rows]=await call("get_undo_history",{offset,limit:1});
+   if(total!==2||rows.length!==1||rows[0].batchId!==batchIds[offset])throw Error("History page "+offset);
+ }
+ for(const batchId of batchIds)if(await call("undo_last_rename",{batchId})!==1)throw Error("Wrong undo count");
+ if((await call("get_undo_history",{offset:0,limit:1}))[0]!==0)throw Error("Unexpected remaining history");
  await call("isolated_report",{result:"OK"});
-}catch(e){await call("isolated_report",{result:String(e)})}
+}catch(e){await call("isolated_report",{result:String(e)+" · "+(document.querySelector(".work-modal h2")?.textContent||"closed")+" · "+(document.querySelector(".season summary")?.textContent||"")})}
 })();

@@ -1,3 +1,4 @@
+import {historyPage} from "../../history";
 import {afterMovement} from "../Shelf";
 import {associated,episodeFolder,groupFiles,video} from "../../library";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -78,7 +79,8 @@ export function RenamerModule({active: visible, pageSize}: {active: boolean; pag
     setIsScanning(false);
     setChecked(null);
   };
-  const [history, setHistory] = useState<RenameBatchRecord[]>([]);
+  const [lastBatch,setLastBatch]=useState<RenameBatchRecord>();
+  const [batchCount,setBatchCount]=useState(0);
 
   const [isScanning, setIsScanning] = useState(false);
   const [isApplying, setIsApplying] = useState(false);
@@ -91,10 +93,10 @@ export function RenamerModule({active: visible, pageSize}: {active: boolean; pag
 
   const refreshHistory = useCallback(async () => {
     try {
-      const records = await invoke<RenameBatchRecord[]>("get_undo_history");
-      setHistory(records);
+      const [total,records]=await historyPage(0,1);
+      setBatchCount(total);setLastBatch(records[0]);
     } catch (err) {
-      setHistory([]);
+      setBatchCount(0);setLastBatch(undefined);
       setFeedback({type:'error',text:String(err)});
     }
   }, []);
@@ -309,7 +311,7 @@ export function RenamerModule({active: visible, pageSize}: {active: boolean; pag
       const result = await invoke<ApplyRenameResult>("apply_rename", {
         request: previewRequest,
       });
-      setHistory(prev=>[...prev,result.batch]);
+      setBatchCount(n=>n+1);setLastBatch(result.batch);
       setFeedback({type:"info",text:"Actualizando las rutas de los archivos modificados…"});
       const syncNote=await afterMovement(result.batch.operations);
       setFeedback({
@@ -335,11 +337,11 @@ export function RenamerModule({active: visible, pageSize}: {active: boolean; pag
     setIsApplying(true);
     setFeedback(null);
     try {
-      const last = history[history.length - 1];
+      const last = lastBatch;
       if (!last || !await confirm(`Se restaurarán ${last.operations.length} nombres. Primer archivo:\n${last.operations[0]?.toPath}\n\n¿Continuar?`, {title:"Deshacer último lote",okLabel:"Deshacer",cancelLabel:"Cancelar"})) return;
       setFeedback({type:"info",text:"Restaurando "+last.operations.length+" nombres…"});
       const count = await invoke<number>("undo_last_rename", {batchId: last.batchId});
-      setHistory(prev=>prev.filter(record=>record.batchId!==last.batchId));
+      await refreshHistory();
       setFeedback({type:"info",text:"Actualizando las rutas de los archivos modificados…"});
       const syncNote=await afterMovement(last.operations,true);
       setFeedback({
@@ -413,12 +415,12 @@ export function RenamerModule({active: visible, pageSize}: {active: boolean; pag
           <button
             type="button"
             className="btn"
-            disabled={!history[history.length - 1]?.operations[0]?.signature || isApplying || isScanning}
+            disabled={!lastBatch?.operations[0]?.signature || isApplying || isScanning}
             onClick={handleUndo}
             title="Revertir el último lote renombrado"
           >
             <Undo2 size={16} />
-            Deshacer lote {history.length > 0 ? `(${history.length})` : ""}
+            Deshacer lote {batchCount > 0 ? `(${batchCount})` : ""}
           </button>
 
           <button
@@ -675,7 +677,7 @@ export function RenamerModule({active: visible, pageSize}: {active: boolean; pag
           <button type="button" className="btn" onClick={()=>setPattern("")}>Vaciar plantilla</button>
         </div>
       </details>
-      <BatchTools history={history}
+      <BatchTools
         rules={{pattern, prefix, suffix, findText, replaceText, caseMode, numberingMode, startNumber, useBatchName, useBatchSeason}}
         apply={r => {
           setPattern(r.pattern);

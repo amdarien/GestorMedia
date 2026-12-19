@@ -60,6 +60,26 @@ npm.cmd run test:desktop
 
 La prueba de escritorio utiliza Microsoft Edge y archivos de muestra temporales. Las pruebas de metadatos simulan las respuestas de los proveedores. El módulo de actualización tiene una prueba independiente que requiere la variable `FLUXAIR_TEST_CATALOG` con la ruta a un catálogo de versiones firmado.
 
+## Rendimiento del renombrador
+
+Desde la versión 1.9.5, aplicar un lote deja el historial anterior en SQLite. Deshacer consulta solo el último lote y el historial se abre en páginas de 20. Para reproducir la comparación con 1.000 lotes de prueba, ejecuta
+
+```powershell
+cargo test -p gestormedia-core accumulated_history_timing -- --ignored --nocapture
+```
+
+## Publicación de versiones
+
+El código fuente se publica en la rama `main` de GestorMedia. El instalador y el catálogo de actualizaciones se distribuyen desde la web de FluxAir. La aplicación consulta el catálogo al arrancar y pide confirmación antes de descargar e instalar.
+
+Para los responsables de publicación, se requiere PowerShell 7.3 o posterior, una copia privada de trabajo de la web, acceso a ambos repositorios y el perfil de firma configurado en Windows. Tras revisar y confirmar el código en un commit, compilar y probar la versión, usa el siguiente comando desde la copia limpia de GestorMedia. Sustituye las rutas y la versión por las de la entrega.
+
+```powershell
+./tools/Publish-Release.ps1 -Website ../webfluxairenterprise -Installer ../releases/GestorMedia-1.9.5-Instalador.exe
+```
+
+El script publica el commit revisado, ejecuta la firma local del catálogo, comprueba las versiones, sube los dos archivos de la entrega a la web y verifica la descarga pública. No incluyas material privado de firma en ninguno de los repositorios.
+
 ## Estructura del código
 
 | Carpeta | Contenido |

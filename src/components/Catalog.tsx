@@ -235,7 +235,7 @@ export function Catalog({go}:{go:(id:string)=>void}){
  <Cover posters={posters} work={v}/><b>{saved[v.key]?.favorite?"♥ ":""}{v.meta.title}</b><small>{[v.meta.year,v.meta.category||(v.series?"Serie":"Película"),v.meta.rating?"★ "+v.meta.rating:"",v.copies.length+" archivos",v.copies.some(c=>c.online)?"":"Desconectado"].filter(Boolean).join(" · ")}</small>
  </button>)}</div>
  {visible.length>limit&&<button className="btn" onClick={()=>setLimit(limit+80)}>Mostrar más</button>}
- <dialog ref={modal} className="work-modal" onClose={()=>{setId("");setMsg("")}} onCancel={e=>{if(busy)e.preventDefault()}}>
+ <dialog ref={modal} className="work-modal" onClose={e=>{if(!e.currentTarget.open){setId("");setMsg("")}}} onCancel={e=>{if(busy)e.preventDefault()}}>
  {w&&edit&&<fieldset disabled={busy}>
  <div className="topbar"><h2>{w.meta.title} {w.meta.year}</h2><button className="btn" onClick={()=>modal.current?.close()}>Cerrar</button></div>
  {msg&&<p role="status">{msg}</p>}

@@ -1,12 +1,13 @@
+import {historyPage} from "../history";
 import {useEffect,useState} from "react";
-import {invoke} from "@tauri-apps/api/core";
 import {Wand2,CopyCheck,FolderTree} from "lucide-react";
 import type {RenameBatchRecord} from "../types/media";
 
 export function Home({go}:{go:(id:string)=>void}){
   const [history,setHistory]=useState<RenameBatchRecord[]>([]);
+  const [count,setCount]=useState(0);
   const [error,setError]=useState("");
-  useEffect(()=>{invoke<RenameBatchRecord[]>("get_undo_history").then(setHistory).catch(e=>setError(String(e)));},[]);
+  useEffect(()=>{historyPage(0,5).then(([total,rows])=>{setCount(total);setHistory(rows)}).catch(e=>setError(String(e)));},[]);
   return <section className="renamer-layout library">
     <header><h1 className="page-title">Inicio</h1><p className="page-subtitle">GestorMedia · Herramientas locales para tu colección</p></header>
     <div className="metrics shortcuts">
@@ -16,9 +17,9 @@ export function Home({go}:{go:(id:string)=>void}){
     </div>
     <div className="panel"><h2>Actividad reciente</h2>
       {error?<p role="alert">{error}</p>:<>
-        <p className="page-subtitle">{history.length} lotes en el historial · {history.reduce((n,b)=>n+b.operations.length,0)} cambios registrados</p>
+        <p className="page-subtitle">{count} lotes en el historial · Últimos {history.length}</p>
         {!history.length && <p>Aquí aparecerán tus últimos renombrados.</p>}
-        {history.slice(-5).reverse().map(b=><div className="audit-row" key={b.batchId}>
+        {history.map(b=><div className="audit-row" key={b.batchId}>
           <strong>{new Date(b.timestampUnix*1000).toLocaleString("es-ES")} · {b.operations.length} archivos</strong>
           <code>{b.pattern}</code><span>{b.operations[0]?.toPath}</span>
         </div>)}

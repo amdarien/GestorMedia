@@ -86,7 +86,7 @@ export default function App() {
   return (
     <div className={`app-shell ${prefs.compact ? "compact" : ""} ${prefs.icons ? "icons" : ""}`}>
       <Sidebar
-        modules={[{id:"home",name:"Inicio",description:"Actividad",version:"1.9.4",status:"active"},...modules.filter(m => m.status === "active"),...["disks","catalog","clean"].map((id,i)=>({id,name:["Mis discos","Biblioteca","Limpieza"][i],description:"",version:"1.9.4",status:"active" as const})),{id:"library",name:"Inspector",description:"Auditoría e inspector",version:"1.9.4",status:"active"}]}
+        modules={[{id:"home",name:"Inicio",description:"Actividad",version:"1.9.5",status:"active"},...modules.filter(m => m.status === "active"),...["disks","catalog","clean"].map((id,i)=>({id,name:["Mis discos","Biblioteca","Limpieza"][i],description:"",version:"1.9.5",status:"active" as const})),{id:"library",name:"Inspector",description:"Auditoría e inspector",version:"1.9.5",status:"active"}]}
         activeModuleId={activeModuleId}
         onSelectModule={setActiveModuleId}
       />
@@ -123,11 +123,11 @@ export default function App() {
               {[25,50,100].map(n => <option key={n}>{n}</option>)}</select></label>
           </div>
           <div className="panel"><h2>Actualizaciones</h2>
-            <p className="page-subtitle">Versión local 1.9.4 · Al abrir GestorMedia se buscan versiones firmadas. Tú decides si quieres descargar e instalar cada actualización.</p>
+            <p className="page-subtitle">Versión local 1.9.5 · Al abrir GestorMedia se buscan versiones firmadas. Tú decides si quieres descargar e instalar cada actualización.</p>
           </div>
           {storageError && <p role="alert">Los ajustes solo se conservarán durante esta sesión.</p>}
           <div className="topbar"><button className="btn" onClick={() => change(defaults)}>Restablecer ajustes</button>
-            <span className="page-subtitle">GestorMedia 1.9.4</span></div>
+            <span className="page-subtitle">GestorMedia 1.9.5</span></div>
         </section>}
       </main>
     </div>

@@ -25,7 +25,7 @@ fn main() {
     let directory = media.to_string_lossy().into_owned();
     for line in io::stdin().lock().lines() {
         let arg: Value = serde_json::from_str(&line.unwrap()).unwrap();
-        let store = || Store::open(&dir).unwrap();
+        let store = || Store::for_command(&dir).unwrap();
         let request = || {
             let r: RenamePreviewRequest = serde_json::from_value(arg["request"].clone()).unwrap();
             for item in &r.items {
@@ -202,7 +202,12 @@ fn main() {
                 }
                 json!(store().quarantine(path, keep).unwrap())
             }
-            "get_undo_history" => json!(store().records),
+            "get_undo_history" => json!(store()
+                .page(
+                    arg["offset"].as_u64().unwrap() as usize,
+                    arg["limit"].as_u64().unwrap() as usize
+                )
+                .unwrap()),
             "preview_rename" => json!(build_preview(&request())),
             "apply_rename" => json!(store().apply(&request()).unwrap()),
             "undo_last_rename" => json!(store().undo(arg["batchId"].as_str().unwrap()).unwrap()),

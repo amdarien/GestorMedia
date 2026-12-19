@@ -77,6 +77,15 @@ pub struct Store {
 
 impl Store {
     pub fn open(dir: &Path) -> io::Result<Self> {
+        Self::connect(dir, true)
+    }
+
+    // Each desktop command opens a new connection. Keep old payloads on disk.
+    pub fn for_command(dir: &Path) -> io::Result<Self> {
+        Self::connect(dir, false)
+    }
+
+    fn connect(dir: &Path, full: bool) -> io::Result<Self> {
         fs::create_dir_all(dir)?;
         let lock = fs::File::options()
             .create(true)
@@ -122,7 +131,7 @@ impl Store {
             tx.commit().map_err(io::Error::other)?;
         }
         let mut records = Vec::<RenameBatchRecord>::new();
-        {
+        if full {
             let mut stmt = db
                 .prepare("SELECT payload FROM batches ORDER BY seq")
                 .map_err(io::Error::other)?;
@@ -142,10 +151,14 @@ impl Store {
         };
         if store.journal.try_exists()? {
             let pending: Pending = serde_json::from_slice(&fs::read(&store.journal)?)?;
-            let present = store
-                .records
-                .last()
-                .is_some_and(|b| b.batch_id == pending.id);
+            let present: bool = store
+                .db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM batches WHERE id=?1)",
+                    [&pending.id],
+                    |r| r.get(0),
+                )
+                .map_err(io::Error::other)?;
             if present == pending.undo {
                 pending.restore().map_err(|e| {
                     io::Error::other(format!(
@@ -157,6 +170,25 @@ impl Store {
             fs::remove_file(&store.journal)?;
         }
         Ok(store)
+    }
+
+    pub fn page(&self, offset: usize, limit: usize) -> io::Result<(usize, Vec<RenameBatchRecord>)> {
+        let total = self
+            .db
+            .query_row("SELECT count(*) FROM batches", [], |r| r.get(0))
+            .map_err(io::Error::other)?;
+        let mut stmt = self
+            .db
+            .prepare("SELECT payload FROM batches ORDER BY seq DESC LIMIT ? OFFSET ?")
+            .map_err(io::Error::other)?;
+        let rows = stmt
+            .query_map([limit.clamp(1, 20), offset], |r| r.get::<_, String>(0))
+            .map_err(io::Error::other)?;
+        let mut records = Vec::new();
+        for row in rows {
+            records.push(serde_json::from_str(&row.map_err(io::Error::other)?)?);
+        }
+        Ok((total, records))
     }
 
     pub fn apply(&mut self, req: &RenamePreviewRequest) -> io::Result<ApplyRenameResult> {
@@ -174,12 +206,23 @@ impl Store {
     }
 
     pub fn undo(&mut self, id: &str) -> io::Result<usize> {
-        let batch = self
-            .records
-            .last()
-            .filter(|b| b.batch_id == id)
-            .ok_or_else(|| io::Error::other("El historial ha cambiado. Revisa el último lote."))?
-            .clone();
+        let batch: RenameBatchRecord = self
+            .db
+            .query_row(
+                "SELECT payload FROM batches WHERE seq=(SELECT max(seq) FROM batches) AND id=?",
+                [id],
+                |r| r.get::<_, String>(0),
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => {
+                    io::Error::other("El historial ha cambiado. Revisa el último lote.")
+                }
+                other => io::Error::other(other),
+            })
+            .and_then(|json| Ok(serde_json::from_str(&json)?))?;
+        if batch.batch_id != id {
+            return Err(io::Error::other("El historial no coincide con el lote."));
+        }
         self.commit(&batch, true)?;
         Ok(batch.operations.len())
     }
@@ -459,6 +502,105 @@ mod tests {
         );
         for op in batch.operations {
             assert_eq!(signature(Path::new(&op.from_path))?, op.signature)
+        }
+        fs::remove_dir_all(root)
+    }
+
+    #[test]
+    fn history_pages_and_repeated_folders() -> io::Result<()> {
+        let root = std::env::current_dir()?.join(Uuid::new_v4().to_string());
+        fs::create_dir(&root)?;
+        let mut store = Store::for_command(&root)?;
+        let mut ids = vec![];
+        for n in 0..24 {
+            let dir = root.join(n.to_string());
+            fs::create_dir(&dir)?;
+            let path = dir.join("episode.mp4");
+            fs::write(&path, b"test")?;
+            let batch = RenameBatchRecord {
+                batch_id: format!("folder{n}"),
+                pattern: "episode".into(),
+                timestamp_unix: n,
+                operations: vec![RenameOperation {
+                    from_path: path.to_string_lossy().into(),
+                    to_path: dir.join("renamed.mp4").to_string_lossy().into(),
+                    signature: signature(&path)?,
+                }],
+            };
+            store.commit(&batch, false)?;
+            ids.push(batch.batch_id);
+            drop(store);
+            store = Store::for_command(&root)?;
+            assert!(store.records.is_empty());
+        }
+        let (total, page) = store.page(0, 100)?;
+        assert_eq!((total, page.len()), (24, 20));
+        assert_eq!(page[0].batch_id, ids[23]);
+        assert_eq!(store.page(20, 20)?.1.len(), 4);
+        assert!(store.undo(&ids[0]).is_err());
+        for id in ids.iter().rev() {
+            assert_eq!(store.undo(id)?, 1)
+        }
+        assert_eq!(store.page(0, 1)?.0, 0);
+        drop(store);
+        fs::remove_dir_all(root)
+    }
+
+    #[test]
+    #[ignore = "performance comparison"]
+    fn accumulated_history_timing() -> io::Result<()> {
+        let root = std::env::current_dir()?.join(Uuid::new_v4().to_string());
+        fs::create_dir(&root)?;
+        let mut operations = vec![];
+        for n in 0..20 {
+            let path = root.join(format!("original{n}.mp4"));
+            fs::write(&path, b"test")?;
+            operations.push(RenameOperation {
+                from_path: path.to_string_lossy().into(),
+                to_path: root
+                    .join(format!("renamed{n}.mp4"))
+                    .to_string_lossy()
+                    .into(),
+                signature: signature(&path)?,
+            })
+        }
+        let mut batch = RenameBatchRecord {
+            batch_id: "active".into(),
+            pattern: "episode".into(),
+            timestamp_unix: 0,
+            operations,
+        };
+        for prior in [0, 1000] {
+            let mut store = Store::for_command(&root)?;
+            let tx = store.db.transaction().unwrap();
+            for i in 0..prior {
+                batch.batch_id = format!("previous{i}");
+                tx.execute(
+                    "INSERT INTO batches(id,payload) VALUES(?,?)",
+                    rusqlite::params![batch.batch_id, serde_json::to_string(&batch)?],
+                )
+                .unwrap();
+            }
+            tx.commit().unwrap();
+            drop(store);
+            batch.batch_id = "active".into();
+            for fast in [false, true] {
+                let mut times = vec![];
+                for _ in 0..5 {
+                    let start = std::time::Instant::now();
+                    let mut store = if fast {
+                        Store::for_command(&root)?
+                    } else {
+                        Store::open(&root)?
+                    };
+                    store.commit(&batch, false)?;
+                    drop(store);
+                    times.push(start.elapsed());
+                    Store::for_command(&root)?.undo("active")?;
+                }
+                times.sort();
+                eprintln!("prior={prior} fast={fast} median={:?}", times[2]);
+            }
         }
         fs::remove_dir_all(root)
     }

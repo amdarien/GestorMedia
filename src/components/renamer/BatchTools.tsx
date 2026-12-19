@@ -1,3 +1,4 @@
+import {historyPage} from "../../history";
 import { invoke } from "@tauri-apps/api/core";
 import { useRef, useState } from "react";
 import { Bookmark, History, X } from "lucide-react";
@@ -47,12 +48,26 @@ function validProfile(p: Profile) {
     && typeof r.useBatchName==="boolean" && typeof r.useBatchSeason==="boolean";
 }
 
-export function BatchTools({ rules, apply, history }: {
+export function BatchTools({ rules, apply }: {
   rules: Rules;
   apply: (rules: Rules) => void;
-  history: RenameBatchRecord[];
 }) {
-  const [showHistory,setShowHistory] = useState(false);
+  const [history,setHistory]=useState<RenameBatchRecord[]>([]);
+  const [total,setTotal]=useState(0);
+  const [offset,setOffset]=useState(0);
+  const [loading,setLoading]=useState(false);
+  const [historyError,setHistoryError]=useState("");
+  const requestId=useRef(0);
+  async function loadPage(start:number){
+    const id=++requestId.current;
+    setLoading(true);setHistoryError("");setExpanded("");
+    try{
+      const [count,rows]=await historyPage(start,20);
+      if(id!==requestId.current)return;
+      setTotal(count);setHistory(rows);setOffset(start);
+    }catch(e){if(id===requestId.current)setHistoryError(String(e))}
+    finally{if(id===requestId.current)setLoading(false)}
+  }
   const [expanded,setExpanded] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
   const [profiles, setProfiles] = useState(loadProfiles);
@@ -118,17 +133,24 @@ export function BatchTools({ rules, apply, history }: {
             onClick={() => save(profiles.filter(item => item !== p))}><X size={15}/></button>
         </div>)}
       </details>
-      <button className="btn" onClick={() => {setShowHistory(true); dialog.current?.showModal();}}>
+      <button className="btn" onClick={() => {dialog.current?.showModal(); void loadPage(0);}}>
         <History size={15}/> Historial de lotes
       </button>
     </div>
-    <dialog onClose={() => {setShowHistory(false); setExpanded("");}} className="batch-history" ref={dialog} aria-label="Historial de lotes">
+    <dialog onClose={() => {requestId.current++; setHistory([]); setTotal(0); setExpanded("");}} className="batch-history" ref={dialog} aria-label="Historial de lotes">
       <header><strong>Historial de lotes</strong>
         <button className="btn" onClick={() => dialog.current?.close()}>Cerrar</button>
       </header>
-      {!history.length && <p>Aquí aparecerán los lotes registrados.</p>}
-      {showHistory && [...history].reverse().map((batch, i) => <details key={batch.batchId} open={expanded === batch.batchId}>
-        <summary onClick={e => {e.preventDefault(); setExpanded(expanded === batch.batchId ? "" : batch.batchId);}}>{batch.pattern==="Cuarentena" && "Cuarentena · "}{!batch.operations[0]?.signature ? "Solo consulta · " : i === 0 ? "Último lote · " : ""}{new Date(batch.timestampUnix * 1000).toLocaleString("es-ES")} · {batch.operations.length} archivos</summary>
+      {loading&&<p>Cargando historial…</p>}
+      {historyError&&<p role="alert">{historyError}</p>}
+      {!loading&&!historyError&&!total&&<p>Aquí aparecerán los lotes registrados.</p>}
+      {total>20&&<div className="topbar">
+        <button className="btn" disabled={loading||offset===0} onClick={()=>loadPage(offset-20)}>Anterior</button>
+        <span>{offset+1}–{offset+history.length} de {total}</span>
+        <button className="btn" disabled={loading||offset+20>=total} onClick={()=>loadPage(offset+20)}>Siguiente</button>
+      </div>}
+      {!loading && history.map((batch, i) => <details key={batch.batchId} open={expanded === batch.batchId}>
+        <summary onClick={e => {e.preventDefault(); setExpanded(expanded === batch.batchId ? "" : batch.batchId);}}>{batch.pattern==="Cuarentena" && "Cuarentena · "}{!batch.operations[0]?.signature ? "Solo consulta · " : offset+i === 0 ? "Último lote · " : ""}{new Date(batch.timestampUnix * 1000).toLocaleString("es-ES")} · {batch.operations.length} archivos</summary>
         {expanded === batch.batchId && batch.operations.map(op => <p key={op.fromPath}>{op.fromPath}<br/><strong>→ {op.toPath}</strong></p>)}
       </details>)}
     </dialog>

@@ -41,7 +41,7 @@ async fn with_store<T: Send + 'static>(
 ) -> Result<T, String> {
     let dir = data_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let mut store = Store::open(&dir)?;
+        let mut store = Store::for_command(&dir)?;
         f(&mut store)
     })
     .await
@@ -89,8 +89,12 @@ async fn apply_rename(
 }
 
 #[tauri::command]
-async fn get_undo_history(app: AppHandle) -> Result<Vec<RenameBatchRecord>, String> {
-    with_store(app, |store| Ok(std::mem::take(&mut store.records))).await
+async fn get_undo_history(
+    app: AppHandle,
+    offset: usize,
+    limit: usize,
+) -> Result<(usize, Vec<RenameBatchRecord>), String> {
+    with_store(app, move |store| store.page(offset, limit)).await
 }
 
 #[tauri::command]
@@ -231,7 +235,9 @@ pub fn run() {
                 return;
             }
             for n in 1..=6 {
-                if std::fs::write(season.join(format!("1x{n} - Historia {n}.mp4")), b"episode").is_err() {
+                if std::fs::write(season.join(format!("1x{n} - Historia {n}.mp4")), b"episode")
+                    .is_err()
+                {
                     return;
                 }
             }

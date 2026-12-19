@@ -4,7 +4,7 @@ const {spawn}=require('node:child_process'),fs=require('node:fs'),path=require('
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 (async()=>{
  const profile=fs.mkdtempSync(path.resolve("target","gm-check-"));
- const exe=path.resolve("GestorMedia-1.9.4","GestorMedia.exe");
+ const exe=path.resolve("GestorMedia-1.9.5","GestorMedia.exe");
  const app=spawn(exe,['--isolated'],{windowsHide:true,env:{...process.env,TEMP:profile,TMP:profile,WEBVIEW2_USER_DATA_FOLDER:path.join(profile,'webview')}});
  try{
  const dir=path.join(profile,"GestorMedia-test-"+app.pid);
@@ -19,7 +19,7 @@ const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  assert.equal(JSON.parse(fs.readFileSync(path.join(series,"rutas.json"),"utf8")).length,2);
  assert(fs.readFileSync(path.join(series,"tvshow.nfo"),"utf8").includes("<title>Costa Norte</title>"));
  assert(fs.readdirSync(path.join(dir,"Biblioteca","Originales"),{recursive:true}).some(x=>x.endsWith(".nfo")));
- console.log("OK series NFO, locations, original archive");
+ console.log("OK series NFO, locations, original archive, paged history and two undos");
  console.log("OK native WebView2, inventory scan, incremental update, missing episode, quarantine, restore.");
  }finally{
  if(app.exitCode===null)app.kill();

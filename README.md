@@ -1,6 +1,8 @@
 # GestorMedia
 
-Aplicación de escritorio para Windows que organiza películas, series y novelas almacenadas en discos locales. La versión 2.0.0 para Windows x64 usa Rust, egui y SQLite. [Descargar el instalador](https://fluxair.pages.dev/GestorMedia-2.0.0-Instalador.exe).
+Aplicación de escritorio para Windows que organiza películas, series y novelas almacenadas en discos locales. La versión 2.0.5 para Windows x64 usa Rust, egui y SQLite. [Descargar el instalador](https://fluxair.pages.dev/GestorMedia-2.0.5-Instalador.exe).
+
+Consulta las [novedades](CHANGELOG.md) o [las versiones anteriores](https://github.com/amdarien/GestorMedia/releases).
 
 ## Compilar la aplicación nativa
 
@@ -13,7 +15,7 @@ Coloca el ejecutable en una carpeta propia con permisos de escritura. En **Mis d
 
 En **Configuración** puedes reducir el movimiento, guardar tu clave de TMDB, excluir carpetas de las consultas y comprobar actualizaciones. Sin clave, TVmaze permite identificar series. La búsqueda en línea envía el título o el identificador al proveedor. Las exclusiones de metadatos no afectan a la limpieza. En cada ficha puedes revisar los destinos antes de guardar el NFO y el cartel. La limpieza utiliza cuarentena y permite restaurar los archivos. Los traslados de vídeos conservan la estructura relativa de subcarpetas.
 
-Para renombrar, analiza una sola carpeta y revisa los destinos en la vista previa. La opción **Vincular subtítulos** incluye archivos que comparten el nombre base del vídeo. **Deshacer lote** utiliza el último lote de esta versión nativa. Su historial se guarda en `Datos/Nativo` junto al ejecutable. Las operaciones afectan a archivos reales. Evita usar ambas versiones sobre la misma carpeta al mismo tiempo.
+Para renombrar, analiza una sola carpeta y revisa los destinos en la vista previa. La opción **Vincular subtítulos** incluye archivos que comparten el nombre base del vídeo. En **Historial** puedes consultar los lotes de la versión 2 y del archivo 1.x, y exportar cada lote a CSV sin sobrescribir archivos. **Deshacer lote** utiliza el último lote de esta versión nativa. Su historial se guarda en `Datos/Nativo` junto al ejecutable. Las operaciones afectan a archivos reales. Evita usar ambas versiones sobre la misma carpeta al mismo tiempo.
 
 Para generar el instalador independiente, copia el ejecutable compilado como `GestorMedia.exe` en una carpeta de entrega externa. Ejecuta `makensis /DBUILD=<ruta-absoluta-de-entrega> crates\desktop\installer.nsi` con NSIS 3. La desinstalación conserva los datos locales.
 

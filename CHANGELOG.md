@@ -1,0 +1,13 @@
+# Novedades de GestorMedia
+
+## 2.0.5 · Renombrado y archivos anteriores
+- Elige la carpeta desde Renombrar, corrige capítulos por archivo y define el número inicial de la secuencia.
+- El constructor de nombres incluye prefijos, sufijos, separadores y números con ceros. Los avisos indican huecos entre episodios de una misma temporada.
+- Revisa los lotes de la versión 2 y el archivo de la versión 1. Exporta cada lote como CSV. Puedes deshacer el último lote de la versión 2.
+- Guarda tu vista de biblioteca preferida y consulta los cambios desde Configuración.
+- Revisa el espacio que ocupan las copias y el tamaño de la selección antes de limpiar o trasladar archivos.
+
+## 2.0.0 · Aplicación nativa
+- Biblioteca local con galería, lista, fichas por serie y reproductor predeterminado.
+- Exploración por unidades, comparación de archivos y cuarentena.
+- Importación de vídeos del catálogo anterior y comprobación de actualizaciones.

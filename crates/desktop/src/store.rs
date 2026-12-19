@@ -5,7 +5,12 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::Path};
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 #[derive(Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Profile {
+    pub prefix: String,
+    pub suffix: String,
+    #[serde(default)]
+    pub first: u32,
     pub pattern: String,
     pub seq: bool,
     pub subtitles: bool,
@@ -17,6 +22,8 @@ pub struct Settings {
     pub exclusions: Vec<String>,
     pub motion: bool,
     pub updates: bool,
+    pub show_gaps: bool,
+    pub prefer_list: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -25,6 +32,8 @@ impl Default for Settings {
             exclusions: vec!["Animados".into()],
             motion: true,
             updates: true,
+            show_gaps: true,
+            prefer_list: false,
         }
     }
 }

@@ -82,7 +82,7 @@ impl Desktop {
     pub fn clean_ui(&mut self, ui: &mut Ui) {
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.strong("Buscar por extensión o nombre");
+            ui.heading("Buscar por extensión o nombre");
             ui.horizontal_wrapped(|ui| {
                 ui.add(TextEdit::singleline(&mut self.tools.root).hint_text("Carpeta o disco"));
                 if ui.button("Elegir carpeta").clicked() {
@@ -194,6 +194,23 @@ impl Desktop {
                 }
             });
         });
+        if self.tools.rows.is_empty() {
+            muted(
+                ui,
+                if self.tools.bin {
+                    "La cuarentena está vacía."
+                } else {
+                    "Los resultados aparecerán aquí. Selecciona los que quieras apartar en cuarentena."
+                },
+            );
+            return;
+        }
+        let selected_bytes = self
+            .tools
+            .rows
+            .iter()
+            .filter(|r| r.selected)
+            .fold(0u64, |n, r| n.saturating_add(r.size));
         let count = self.tools.rows.iter().filter(|r| r.selected).count();
         ui.horizontal_wrapped(|ui| {
             ui.strong(if self.tools.bin {
@@ -223,8 +240,9 @@ impl Desktop {
         muted(
             ui,
             format!(
-                "Seleccionados   {count} de {}. Comprueba las rutas antes de continuar.",
-                self.tools.rows.len()
+                "Seleccionados   {count} de {}   ·   {}. Comprueba las rutas.",
+                self.tools.rows.len(),
+                bytes(selected_bytes)
             ),
         );
         ScrollArea::vertical().max_height(420.).show_rows(
@@ -247,10 +265,12 @@ impl Desktop {
     pub fn transfer_ui(&mut self, ui: &mut Ui) {
         card().show(ui,|ui|{
  ui.set_width(ui.available_width());
- ui.strong("Trasladar vídeos del último análisis");
+ ui.heading("Destino de los vídeos");
  muted(ui,"Se mantienen las subcarpetas relativas. Los subtítulos y otros anexos se quedan en origen.");
  if self.scan.is_some(){
- ui.label(&self.scan.as_ref().unwrap().directory);
+ let files=&self.scan.as_ref().unwrap().files;
+ let total=files.iter().zip(&self.selected).filter(|(_,on)|**on).fold(0u64,|sum,(f,_)|sum.saturating_add(f.size_bytes));
+ muted(ui,format!("{} de {} vídeos   ·   {}",self.selected.iter().filter(|x|**x).count(),files.len(),bytes(total)));
  ui.horizontal_wrapped(|ui|{
  ui.add(TextEdit::singleline(&mut self.tools.dest).hint_text("Carpeta de destino"));
  if ui.button("Elegir destino").clicked(){if let Some(p)=rfd::FileDialog::new().pick_folder(){self.tools.dest=p.display().to_string()}}
@@ -274,7 +294,7 @@ impl Desktop {
  for i in rows{ui.horizontal(|ui|{if ui.checkbox(&mut self.selected[i],"").changed(){self.preview=None}ui.add(Label::new(&s.files[i].full_path).truncate()).on_hover_text(&s.files[i].full_path);});}
  });
  }
- }else{muted(ui,"Analiza una carpeta en Mis discos para elegir los vídeos.")}
+ }else{if primary(ui,"Elegir carpeta de origen"){self.pick_batch();}}
  });
         if ui.button("Consultar traslados anteriores").clicked() {
             self.start("Leyendo traslados", |_, _| {

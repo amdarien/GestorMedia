@@ -27,6 +27,9 @@ impl Desktop {
         ui.horizontal_wrapped(|ui| {
             if ui.button("Novela / Serie").clicked() {
                 self.pattern = "{nombre} S{temp:02}E{cap:02}.{ext}".into();
+                self.prefix.clear();
+                self.suffix.clear();
+                self.first = 1;
                 self.seq = false
             }
             let mut remove = None;
@@ -38,7 +41,10 @@ impl Desktop {
                     ui.horizontal(|ui| {
                         if ui.button(name).clicked() {
                             self.pattern = p.pattern.clone();
+                            self.prefix = p.prefix.clone();
+                            self.suffix = p.suffix.clone();
                             self.seq = p.seq;
+                            self.first = p.first.max(1);
                             self.subtitles = p.subtitles;
                             self.config.profile = name.clone();
                             ui.close_menu()
@@ -59,38 +65,61 @@ impl Desktop {
                 next.profiles.remove(&k);
                 self.persist(next)
             }
-            ui.add(
-                TextEdit::singleline(&mut self.config.profile)
-                    .hint_text("Nombre del perfil")
-                    .desired_width(145.),
-            );
-            let name = self.config.profile.trim().to_owned();
-            let label = if self.prefs.profiles.contains_key(&name) {
-                "Actualizar perfil"
-            } else {
-                "Guardar perfil"
-            };
-            if ui
-                .add_enabled(
-                    !name.is_empty() && !self.pattern.trim().is_empty(),
-                    Button::new(label),
-                )
-                .clicked()
-            {
-                let mut next = self.prefs.clone();
-                next.profiles.insert(
-                    name,
-                    store::Profile {
-                        pattern: self.pattern.clone(),
-                        seq: self.seq,
-                        subtitles: self.subtitles,
-                    },
+            ui.menu_button("Guardar perfil…", |ui| {
+                ui.add(
+                    TextEdit::singleline(&mut self.config.profile)
+                        .hint_text("Nombre del perfil")
+                        .desired_width(145.),
                 );
-                self.persist(next)
+                let name = self.config.profile.trim().to_owned();
+                let label = if self.prefs.profiles.contains_key(&name) {
+                    "Actualizar perfil"
+                } else {
+                    "Guardar perfil"
+                };
+                if ui
+                    .add_enabled(
+                        !name.is_empty() && !self.pattern.trim().is_empty(),
+                        Button::new(label),
+                    )
+                    .clicked()
+                {
+                    let mut next = self.prefs.clone();
+                    next.profiles.insert(
+                        name,
+                        store::Profile {
+                            prefix: self.prefix.clone(),
+                            suffix: self.suffix.clone(),
+                            pattern: self.pattern.clone(),
+                            seq: self.seq,
+                            first: self.first,
+                            subtitles: self.subtitles,
+                        },
+                    );
+                    self.persist(next);
+                    ui.close_menu()
+                }
+            });
+            if ui.selectable_label(self.builder, "Editar patrón").clicked() {
+                self.builder = !self.builder;
             }
         });
     }
     pub fn settings_ui(&mut self, ui: &mut Ui) {
+        if self.news {
+            card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                for line in include_str!("../../../CHANGELOG.md").lines() {
+                    if let Some(title) = line.strip_prefix("## ") {
+                        ui.add_space(6.);
+                        ui.heading(title);
+                    } else if let Some(item) = line.strip_prefix("- ") {
+                        ui.label(item);
+                    }
+                }
+            });
+            return;
+        }
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             self.updater.panel(ui);
@@ -104,7 +133,29 @@ impl Desktop {
         });
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.strong("Apariencia");
+            ui.heading("Biblioteca y renombrado");
+            let mut next = self.prefs.clone();
+            if ui
+                .checkbox(
+                    &mut next.prefer_list,
+                    "Abrir la biblioteca en vista de lista",
+                )
+                .changed()
+            {
+                self.list_view = next.prefer_list;
+                self.persist(next);
+            }
+            let mut next = self.prefs.clone();
+            if ui
+                .checkbox(
+                    &mut next.show_gaps,
+                    "Avisar de huecos entre capítulos al renombrar",
+                )
+                .changed()
+            {
+                self.persist(next);
+            }
+            ui.separator();
             let mut motion = !self.prefs.motion;
             if ui.checkbox(&mut motion, "Reducir movimiento").changed() {
                 let mut next = self.prefs.clone();
@@ -114,7 +165,7 @@ impl Desktop {
         });
         card().show(ui,|ui|{
  ui.set_width(ui.available_width());
- ui.strong("Metadatos");
+ ui.heading("Metadatos");
  muted(ui,"Guarda tu clave de TMDB en el Administrador de credenciales. Sin clave, TVmaze permite buscar series.");
  ui.horizontal_wrapped(|ui|{
  ui.add(TextEdit::singleline(&mut self.config.token).password(true).hint_text("Clave o token de TMDB"));
@@ -132,7 +183,7 @@ impl Desktop {
  });
         card().show(ui,|ui|{
  ui.set_width(ui.available_width());
- ui.strong("Exclusiones de metadatos");
+ ui.heading("Exclusiones de metadatos");
  muted(ui,"Los nombres se aplican en todos los discos. Una ruta cubre también sus subcarpetas. Las fichas excluidas se gestionan solo en local.");
  ui.horizontal_wrapped(|ui|{
  ui.add(TextEdit::singleline(&mut self.config.exclusion).hint_text("Nombre o ruta"));

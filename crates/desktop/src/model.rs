@@ -118,6 +118,37 @@ pub fn suggested(scan: &ScanResult) -> String {
         name
     }
 }
+// Only report internal gaps. Never extrapolate beyond the last observed episode.
+pub fn gaps(scan: &ScanResult) -> String {
+    let mut seasons = BTreeMap::<u32, Vec<(u32, u32)>>::new();
+    for f in &scan.files {
+        if let Some(n) = f.detected.episode {
+            seasons
+                .entry(f.detected.season.unwrap_or(scan.suggested_season))
+                .or_default()
+                .push((n, f.episode_end.unwrap_or(n).max(n)));
+        }
+    }
+    let mut missing = Vec::new();
+    for (season, mut ranges) in seasons {
+        ranges.sort_unstable();
+        let mut last = None::<u32>;
+        for (n, end) in ranges {
+            if let Some(prev) = last {
+                let start = prev.saturating_add(1);
+                if n > start {
+                    missing.push(if start == n - 1 {
+                        format!("T{season} · {start}")
+                    } else {
+                        format!("T{season} · {start}–{}", n - 1)
+                    });
+                }
+            }
+            last = Some(last.unwrap_or_default().max(end));
+        }
+    }
+    missing.join(", ")
+}
 pub fn multiple_seasons(scan: &ScanResult) -> bool {
     let mut seasons = scan.files.iter().filter_map(|f| f.detected.season);
     if let Some(first) = seasons.next() {
@@ -291,6 +322,8 @@ mod tests {
         ));
         assert_eq!(preview.conflict_count, 0);
         assert_eq!(preview.items[1].target_name, "Puerto S02E01.mp4");
+        add("Mixta", "Puerto S02E04.mp4");
+        assert_eq!(gaps(&scan(&root.join("Mixta"))), "T2 · 2–3");
         let batch = scan(&root.join("Series/Puerto T1"));
         add("Series/Puerto T1", "1x01 - Inicio.es.srt");
         let mut req = request(

@@ -56,6 +56,7 @@ try{
 }finally{Pop-Location}
 
 # Check the same URL the Windows updater requests, including the downloaded bytes.
+$mismatches=0
 $temp=New-TemporaryFile
 try{
     for($i=0;$i -lt 30;$i++){
@@ -67,7 +68,14 @@ try{
                     throw 'La ficha publicada no coincide con la versión firmada.'
                 }
                 Invoke-WebRequest "$site/$name" -OutFile $temp.FullName -TimeoutSec 60
-                if((Get-FileHash $temp.FullName).Hash -ne $hash){throw 'El archivo público no coincide.'}
+                if((Get-FileHash $temp.FullName).Hash -cne $hash){
+                    # The manifest and the installer may reach an edge at different times.
+                    $mismatches++
+                    if($mismatches -ge 3){throw 'El archivo público no coincide tras tres descargas.'}
+                    Write-Warning 'La descarga no coincide. Se descarta y se vuelve a comprobar.'
+                    Start-Sleep -Seconds 8
+                    continue
+                }
                 Write-Output "Verificado $site/$name"
                 return
             }

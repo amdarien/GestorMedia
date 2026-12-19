@@ -2,6 +2,21 @@
 
 Aplicación de escritorio para Windows que organiza películas, series y novelas almacenadas en discos locales. La interfaz usa React y TypeScript, y el motor de archivos usa Rust, SQLite y Tauri 2.
 
+## Vista previa nativa 2.0.0-alpha.1
+
+La versión estable sigue en la raíz del proyecto. La vista previa de Windows x64 se compila aparte desde `crates/desktop` y usa Rust con eframe y egui. Comparte el motor de archivos con la versión estable.
+
+```powershell
+cargo test --locked --manifest-path crates/desktop/Cargo.toml
+cargo build --release --locked --manifest-path crates/desktop/Cargo.toml
+```
+
+Coloca el ejecutable en una carpeta propia con permisos de escritura. En **Mis discos** puedes explorar carpetas y abrir pestañas desde el menú contextual. **Analizar vídeos** carga la colección de la carpeta actual en memoria. El filtro, el agrupamiento de temporadas y la comparación de duplicados funcionan sin conexión.
+
+Para renombrar, analiza una sola carpeta y revisa los destinos en la vista previa. La opción **Vincular subtítulos** incluye archivos que comparten el nombre base del vídeo. **Deshacer lote** utiliza el último lote de esta versión nativa. Su historial se guarda en `Datos/Nativo` junto al ejecutable. Las operaciones afectan a archivos reales. Evita usar ambas versiones sobre la misma carpeta al mismo tiempo.
+
+Esta versión experimental todavía no incluye la biblioteca persistente, proveedores externos, perfiles, limpieza, traslados ni actualización automática. No reemplaza la instalación estable.
+
 ## Biblioteca y temporadas
 
 En **Mis discos**, elige una carpeta y pulsa **Actualizar inventario**. Abre **Biblioteca** para navegar por títulos y filtrar por género, reparto, año o ubicación.
@@ -81,7 +96,7 @@ El código fuente se publica en la rama `main` de GestorMedia. El instalador y e
 Para los responsables de publicación, se requiere PowerShell 7.3 o posterior, una copia privada de trabajo de la web, acceso a ambos repositorios y el perfil de firma configurado en Windows. Tras revisar y confirmar el código en un commit, compilar y probar la versión, usa el siguiente comando desde la copia limpia de GestorMedia. Sustituye las rutas y la versión por las de la entrega.
 
 ```powershell
-./tools/Publish-Release.ps1 -Website ../webfluxairenterprise -Installer ../releases/GestorMedia-1.9.6-Instalador.exe
+./tools/Publish-Release.ps1 -Website ../webfluxairenterprise -Installer ../releases/GestorMedia-1.9.7-Instalador.exe
 ```
 
 El script publica el commit revisado, ejecuta la firma local del catálogo, comprueba las versiones, sube los dos archivos de la entrega a la web y verifica la descarga pública. No incluyas material privado de firma en ninguno de los repositorios.

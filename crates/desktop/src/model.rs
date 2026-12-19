@@ -1,0 +1,295 @@
+use gestormedia_core::{
+    renamer::{NumberingMode, RenameItemInput, RenamePreviewRequest},
+    scanner::{ScanResult, ScannedFile},
+    template::TextCaseMode,
+};
+use regex::Regex;
+use std::{collections::BTreeMap, path::Path, sync::LazyLock};
+
+static SEASON: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:(.+?)[\s._–-]+)?(?:[\[(]?(?:temporada|temp|season|t|s)[\s._-]*(\d{1,3})|(\d{1,3})[ªºa.]?\s*(?:temporada|season))[\])]?$").unwrap()
+});
+static ORDER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^0\d{1,3}[\s–-]+(\p{L})").unwrap());
+static YEAR: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[\s._-]+[\[(]?((?:19|20)\d{2})[\])]?$").unwrap());
+static EP: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:^|[\s._-])(?:s\d+[\s._-]*e|t\d+[\s._-]*c|\d+\s*x\s*|(?:cap(?:ítulo|itulo)?|ep(?:isodio)?)[\s._-]*)\d+").unwrap()
+});
+
+fn tidy(s: &str) -> String {
+    s.replace(['_', '.'], " ")
+        .trim_matches([' ', '-', '–'])
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+fn clean(s: &str) -> String {
+    ORDER.replace(&tidy(s), "$1").into_owned()
+}
+fn folder_title(dir: &str) -> (String, Option<u32>) {
+    let p = Path::new(dir);
+    let leaf = p.file_name().unwrap_or_default().to_string_lossy();
+    if let Some(c) = SEASON.captures(&leaf) {
+        let parent = p
+            .parent()
+            .and_then(Path::file_name)
+            .unwrap_or_default()
+            .to_string_lossy();
+        let name = c.get(1).map_or(parent.as_ref(), |n| n.as_str());
+        return (
+            clean(name),
+            c.get(2)
+                .or_else(|| c.get(3))
+                .and_then(|v| v.as_str().parse().ok()),
+        );
+    }
+    (clean(&leaf), None)
+}
+
+pub struct Work {
+    pub title: String,
+    pub series: bool,
+    pub seasons: BTreeMap<u32, Vec<usize>>,
+}
+pub fn group(files: &[ScannedFile]) -> Vec<Work> {
+    let mut works = BTreeMap::new();
+    for (i, f) in files.iter().enumerate() {
+        let series = f.detected.episode.is_some();
+        let (folder, season) = folder_title(&f.parent_dir);
+        let name = if series {
+            let prefix = EP
+                .find(&f.stem)
+                .map(|m| clean(&f.stem[..m.start()]))
+                .unwrap_or_default();
+            let generic = matches!(
+                folder.to_lowercase().as_str(),
+                "" | "series" | "tv" | "novelas" | "videos" | "vídeos" | "descargas" | "media"
+            );
+            if !generic
+                && (season.is_some()
+                    || prefix.is_empty() && EP.is_match(&f.stem)
+                    || f.stem.chars().all(|c| c.is_ascii_digit()))
+            {
+                folder
+            } else if !prefix.is_empty() {
+                prefix
+            } else {
+                clean(&f.detected.name)
+            }
+        } else {
+            tidy(&f.stem)
+        };
+        let name = if name.is_empty() {
+            f.stem.clone()
+        } else {
+            name
+        };
+        let year = YEAR.captures(&name).map(|c| c[1].to_owned());
+        let title = if let Some(y) = year {
+            format!("{} ({y})", YEAR.replace(&name, ""))
+        } else {
+            name
+        };
+        let w = works
+            .entry((title.to_lowercase(), series))
+            .or_insert_with(|| Work {
+                title,
+                series,
+                seasons: BTreeMap::new(),
+            });
+        w.seasons
+            .entry(f.detected.season.or(season).unwrap_or(1))
+            .or_default()
+            .push(i);
+    }
+    for w in works.values_mut() {
+        for items in w.seasons.values_mut() {
+            items.sort_by_key(|&i| files[i].detected.episode)
+        }
+    }
+    works.into_values().collect()
+}
+
+pub fn suggested(scan: &ScanResult) -> String {
+    let (name, _) = folder_title(&scan.directory);
+    if name.is_empty() {
+        clean(&scan.suggested_title)
+    } else {
+        name
+    }
+}
+pub fn request(
+    scan: &ScanResult,
+    title: String,
+    pattern: String,
+    season: u32,
+    sequential: bool,
+    selected: &[bool],
+) -> RenamePreviewRequest {
+    RenamePreviewRequest {
+        organize: false,
+        preserve_ext: true,
+        pattern,
+        default_season: season,
+        default_name: title,
+        use_batch_name: true,
+        use_batch_season: true,
+        numbering_mode: if sequential {
+            NumberingMode::SequentialOnly
+        } else {
+            NumberingMode::DetectedOrSequential
+        },
+        start_number: 1,
+        case_mode: TextCaseMode::Original,
+        find_text: String::new(),
+        replace_text: String::new(),
+        prefix: String::new(),
+        suffix: String::new(),
+        items: scan
+            .files
+            .iter()
+            .zip(selected)
+            .map(|(f, &enabled)| RenameItemInput {
+                id: f.id.clone(),
+                source_path: f.full_path.clone(),
+                signature: f.signature.clone(),
+                companion_suffix: None,
+                season_override: None,
+                episode_override: None,
+                name_override: None,
+                detected_season: f.detected.season,
+                detected_episode: f.detected.episode,
+                detected_name: f.detected.name.clone(),
+                enabled,
+            })
+            .collect(),
+    }
+}
+
+pub fn subtitles(req: &mut RenamePreviewRequest, dir: String) -> Result<(), String> {
+    use gestormedia_core::scanner::{scan_directory, ScanOptions};
+    use std::collections::HashMap;
+    let scan = scan_directory(&ScanOptions {
+        directory: dir,
+        recursive: false,
+        extensions: ["srt", "ass", "ssa", "vtt", "sub", "idx"]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+    })
+    .map_err(|e| e.to_string())?;
+    if !scan.warnings.is_empty() {
+        return Err("No se pudieron leer todos los subtítulos. Revisa la carpeta.".into());
+    }
+    let mut names: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, item) in req.items.iter().enumerate() {
+        let stem = Path::new(&item.source_path)
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase();
+        names.entry(stem).or_default().push(i);
+    }
+    let mut grouped: HashMap<usize, Vec<RenameItemInput>> = HashMap::new();
+    for f in scan.files {
+        for (pos, _) in f.file_name.rmatch_indices('.') {
+            let Some(ids) = names.get(&f.file_name[..pos].to_lowercase()) else {
+                continue;
+            };
+            if ids.len() != 1 {
+                return Err(format!(
+                    "Dos vídeos comparten el subtítulo {}. Desmarca la vinculación para continuar.",
+                    f.file_name
+                ));
+            }
+            let i = ids[0];
+            let video = &req.items[i];
+            if video.enabled {
+                grouped.entry(i).or_default().push(RenameItemInput {
+                    id: f.id,
+                    source_path: f.full_path,
+                    signature: f.signature,
+                    companion_suffix: Some(f.file_name[pos..].to_owned()),
+                    ..video.clone()
+                });
+            }
+            break;
+        }
+    }
+    for (i, video) in std::mem::take(&mut req.items).into_iter().enumerate() {
+        req.items.push(video);
+        if let Some(items) = grouped.remove(&i) {
+            req.items.extend(items)
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gestormedia_core::{history::Store, renamer::build_preview, scanner::*};
+    use std::fs;
+    #[test]
+    fn library_and_undo() {
+        let root = std::env::temp_dir().join(format!(
+            "gm-native-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let add = |dir: &str, file: &str| {
+            let d = root.join(dir);
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join(file), b"sample").unwrap()
+        };
+        for n in 1..=8 {
+            add(
+                &format!("Series/Puerto T{n}"),
+                &format!("{n}x01 - Inicio.mkv"),
+            )
+        }
+        add("Peliculas X Actores/Actor", "211 [2018].mpg");
+        add("Series/001 Escobar", "1x01.mp4");
+        let scan = |p: &Path| {
+            scan_directory(&ScanOptions {
+                directory: p.display().to_string(),
+                recursive: true,
+                extensions: default_video_extensions(),
+            })
+            .unwrap()
+        };
+        let works = group(&scan(&root).files);
+        assert_eq!(works.len(), 3);
+        assert!(works.iter().any(|w| w.title == "Escobar" && w.series));
+        assert!(works
+            .iter()
+            .any(|w| w.title == "Puerto" && w.seasons.len() == 8));
+        assert!(works.iter().any(|w| w.title == "211 (2018)" && !w.series));
+        let batch = scan(&root.join("Series/Puerto T1"));
+        add("Series/Puerto T1", "1x01 - Inicio.es.srt");
+        let mut req = request(
+            &batch,
+            suggested(&batch),
+            "{nombre} S{temp:02}E{cap:02}.{ext}".into(),
+            1,
+            false,
+            &[true],
+        );
+        subtitles(&mut req, batch.directory.clone()).unwrap();
+        let preview = build_preview(&req);
+        assert!(preview.can_apply);
+        assert_eq!(preview.items[1].target_name, "Puerto S01E01.es.srt");
+        let mut db = Store::for_command(&root.join("test-db")).unwrap();
+        let result = db.apply(&req).unwrap();
+        assert_eq!(result.renamed_count, 2);
+        assert_eq!(db.undo(&result.batch.batch_id).unwrap(), 2);
+        assert!(Path::new(&batch.files[0].full_path).exists());
+        assert!(root.join("Series/Puerto T1/1x01 - Inicio.es.srt").exists());
+        drop(db);
+        fs::remove_dir_all(root).unwrap()
+    }
+}

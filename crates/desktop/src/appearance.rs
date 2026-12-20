@@ -46,6 +46,12 @@ impl Default for AppearanceSettings {
 pub fn bindings() -> BTreeMap<String, String> {
     [
         ("Comandos", "Ctrl+K"),
+        ("Abrir", "Ctrl+O"),
+        ("Aplicar", "Ctrl+Enter"),
+        ("Deshacer", "Ctrl+Z"),
+        ("Inspector", "Ctrl+I"),
+        ("Lateral", "Ctrl+Backslash"),
+        ("Historial", "Ctrl+H"),
         ("Mis discos", "Ctrl+1"),
         ("Biblioteca", "Ctrl+2"),
         ("Renombrar", "Ctrl+3"),
@@ -82,7 +88,27 @@ pub struct StyleColors {
 fn rgb(c: u32) -> Color32 {
     Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
 }
+fn heading(ui: &mut Ui, icon: usize, title: &str) {
+    ui.horizontal(|ui| {
+        let (r, _) = ui.allocate_exact_size(vec2(28., 30.), Sense::hover());
+        theme::icon(
+            ui.painter(),
+            icon,
+            r.center(),
+            Stroke::new(1.5_f32, palette().accent),
+        );
+        ui.heading(title);
+    });
+}
 impl AppearanceSettings {
+    pub fn merge_shortcuts(&mut self) {
+        for (name, mut key) in bindings() {
+            if self.keybindings.values().any(|k| k == &key) {
+                key.clear();
+            }
+            self.keybindings.entry(name).or_insert(key);
+        }
+    }
     pub fn colors(&self) -> StyleColors {
         let light = matches!(self.theme_preset.as_str(), "paper" | "glacier");
         let (bg, low, card, deep, high) = match self.theme_preset.as_str() {
@@ -374,24 +400,26 @@ impl Desktop {
         let mut next = self.prefs.clone();
         let a = &mut next.appearance;
         let before = a.clone();
-        card().show(ui, |ui| {
+        let cols = if ui.available_width() >= 846. { 2 } else { 1 };
+        ui.spacing_mut().item_spacing.x = 16.;
+        ui.columns(cols,|columns|{
+        let ui=&mut columns[0];
+        ui.spacing_mut().item_spacing=vec2(8.,10.);
+                card().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.heading("Tema y material de ventana");
+            heading(ui,6,"Tema y material de ventana");
             ui.horizontal_wrapped(|ui| {
-                for (id, name) in [
-                    ("obsidian", "Obsidian"),
-                    ("deep-tide", "Deep Tide"),
-                    ("carbon", "Carbon"),
-                    ("charcoal", "Charcoal"),
-                    ("fjord", "Fjord"),
-                    ("glacier", "Glacier"),
-                    ("paper", "Paper"),
-                ] {
+                let width=((ui.available_width()-16.)/3.).floor();
+                for (id,name) in [("obsidian","Obsidian"),("deep-tide","Deep Tide"),("paper","Paper")] {
                     let mut demo = a.clone();
                     demo.theme_preset = id.into();
                     let p = demo.colors();
-                    let (r, res) = ui.allocate_exact_size(vec2(104., 68.), Sense::click());
+                    let (r, res) = ui.allocate_exact_size(vec2(width, 88.), Sense::click());
+                    let t=if ui.style().animation_time>0.{theme::transition(ui.ctx(),res.id,res.hovered()||res.has_focus(),true)}else{0.};
+                    let r=r.translate(vec2(0.,-2.*t));
                     ui.painter().rect_filled(r, 12., p.bg);
+                    ui.painter().rect_filled(Rect::from_min_size(r.min+vec2(12.,31.),vec2(width-24.,14.)),4.,p.card);
+                    if a.theme_preset==id{ui.painter().circle_filled(r.right_top()+vec2(-15.,16.),5.,p.accent);}
                     ui.painter().rect_stroke(
                         r,
                         12.,
@@ -408,7 +436,7 @@ impl Desktop {
                     ui.painter()
                         .circle_filled(r.min + vec2(18., 17.), 6., p.accent);
                     ui.painter().rect_filled(
-                        Rect::from_min_size(r.min + vec2(31., 12.), vec2(57., 10.)),
+                        Rect::from_min_size(r.min + vec2(31., 12.), vec2(width-60.,10.)),
                         5.,
                         p.high,
                     );
@@ -430,7 +458,7 @@ impl Desktop {
                     ("mica", "Mica"),
                     ("solid", "Sólido"),
                 ] {
-                    ui.selectable_value(&mut a.backdrop_material, id.into(), name);
+                    if theme::animated_button(ui,name,a.backdrop_material==id).clicked(){a.backdrop_material=id.into();}
                 }
                 ui.label("Acento");
                 let c = Color32::from_hex(&a.accent_color)
@@ -439,6 +467,11 @@ impl Desktop {
                 let mut rgb = [c[0], c[1], c[2]];
                 if ui.color_edit_button_srgb(&mut rgb).changed() {
                     a.accent_color = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
+                }
+            });
+            ui.horizontal_wrapped(|ui|{
+                for id in ["carbon","charcoal","fjord","glacier"]{
+                    if theme::animated_button(ui,&format!("{}{}",&id[..1].to_uppercase(),&id[1..]),a.theme_preset==id).clicked(){a.theme_preset=id.into();}
                 }
             });
             CollapsingHeader::new("Personalizar colores").default_open(self.smoke&&std::env::var_os("GESTORMEDIA_COLORS_TEST").is_some()).show(ui,|ui|{
@@ -458,7 +491,7 @@ impl Desktop {
                         });column+=1;if column%columns==0{ui.end_row();}
                     }
                 });
-                if ui.button("Restablecer colores").clicked(){
+                if theme::animated_button(ui,"Restablecer colores",false).clicked(){
                     a.accent_color=AppearanceSettings::default().accent_color;
                     let prefix=format!("{}-",a.theme_preset);a.overrides.retain(|k,_|!k.starts_with(&prefix));
                 }
@@ -470,16 +503,107 @@ impl Desktop {
                 );
             }
         });
+
+        let ui=&mut columns[cols-1];
+        ui.spacing_mut().item_spacing=vec2(8.,10.);
         card().show(ui,|ui|{
- ui.set_width(ui.available_width());ui.heading("Escala y distribución");
- ui.horizontal_wrapped(|ui|{ui.label("Escala");ui.add(Slider::new(&mut a.ui_scale_percent,75..=175).step_by(5.).suffix(" %"));ui.label("Texto");for v in [87,100,112]{ui.selectable_value(&mut a.text_size_percent,v,format!("{v} %"));}});
- if ctx_limited(ui,a){muted(ui,"La escala se adapta al espacio disponible. Amplía la ventana para usar el valor elegido.");}
- ui.horizontal_wrapped(|ui|{ui.label("Densidad");ui.selectable_value(&mut a.density,"comfortable".into(),"Cómodo");ui.selectable_value(&mut a.density,"compact".into(),"Compacto");
- ui.label("Inspector");for (id,name) in [("right","Derecha"),("bottom","Abajo"),("hidden","Oculto")]{ui.selectable_value(&mut a.inspector_position,id.into(),name);}});
- ui.horizontal_wrapped(|ui|{ui.checkbox(&mut a.show_drive_space_in_sidebar,"Espacio en barra lateral");ui.checkbox(&mut a.alternating_row_colors,"Filas alternas");ui.checkbox(&mut a.animations_enabled,"Animaciones");});
- ui.add(Slider::new(&mut a.list_backdrop_opacity,0..=100).text("Opacidad de listas").suffix(" %"));
- if ui.button("Restablecer apariencia").clicked(){*a=AppearanceSettings::default();}
- });
+            ui.set_width(ui.available_width());ui.set_min_height(266.);
+            heading(ui,2,"Escala y tipografía");
+            ui.label("Escala de interfaz · 75 % a 175 %");
+            ui.spacing_mut().slider_width=(ui.available_width()-90.).max(115.);
+            ui.add(Slider::new(&mut a.ui_scale_percent,75..=175).step_by(5.).suffix(" %"));
+            if ctx_limited(ui,a){muted(ui,"Amplía la ventana para usar toda la escala elegida.");}
+            ui.separator();
+            ui.horizontal_wrapped(|ui|{ui.label("Tamaño de texto");for v in [87,100,112]{if theme::animated_button(ui,&format!("{v} %"),a.text_size_percent==v).clicked(){a.text_size_percent=v;}}});
+            ui.horizontal_wrapped(|ui|{ui.label("Densidad");for (id,label) in [("comfortable","Cómodo"),("compact","Compacto")]{if theme::animated_button(ui,label,a.density==id).clicked(){a.density=id.into();}}});
+            if theme::animated_button(ui,"Restablecer apariencia",false).clicked(){
+                let keys=std::mem::take(&mut a.keybindings);
+                *a=AppearanceSettings::default();a.keybindings=keys;
+            }
+        });
+        });
+        ui.columns(cols, |columns| {
+            let ui = &mut columns[0];
+            ui.spacing_mut().item_spacing = vec2(8., 8.);
+            card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.set_min_height(230.);
+                heading(ui, 1, "Diseño y paneles");
+                theme::switch(ui, &mut a.animations_enabled, "Animaciones de transición");
+                theme::switch(
+                    ui,
+                    &mut a.show_drive_space_in_sidebar,
+                    "Espacio de disco en la barra lateral",
+                );
+                theme::switch(
+                    ui,
+                    &mut a.alternating_row_colors,
+                    "Filas alternas al renombrar",
+                );
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Inspector");
+                    for (id, name) in [
+                        ("right", "Derecha"),
+                        ("bottom", "Inferior"),
+                        ("hidden", "Oculto"),
+                    ] {
+                        if theme::animated_button(ui, name, a.inspector_position == id).clicked() {
+                            a.inspector_position = id.into();
+                        }
+                    }
+                });
+            });
+            let ui = &mut columns[cols - 1];
+            ui.spacing_mut().item_spacing = vec2(8., 8.);
+            card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.set_min_height(230.);
+                heading(ui, 0, "Metadatos y fondo");
+                ui.spacing_mut().slider_width = (ui.available_width() - 94.).max(115.);
+                ui.label("Opacidad de cristal en las listas");
+                ui.add(Slider::new(&mut a.list_backdrop_opacity, 0..=100).suffix(" %"));
+                ui.separator();
+                self.metadata_controls(ui);
+            });
+        });
+        self.shortcuts_panel(ui);
+        card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.heading("Vista previa en vivo");
+                muted(
+                    ui,
+                    format!(
+                        "{}  ·  {} %  ·  {}",
+                        a.theme_preset,
+                        a.ui_scale_percent,
+                        if a.density == "compact" {
+                            "Compacto"
+                        } else {
+                            "Cómodo"
+                        }
+                    ),
+                );
+            });
+            Frame::new()
+                .fill(a.colors().low)
+                .corner_radius(10)
+                .inner_margin(12)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        heading(ui, 0, "Series HD");
+                        muted(ui, "Ejemplo de unidad");
+                        ui.add(
+                            ProgressBar::new(0.74)
+                                .desired_width(150.)
+                                .fill(a.colors().accent),
+                        );
+                        ui.label("74 %");
+                    });
+                });
+        });
         if before != *a {
             next.motion = a.animations_enabled;
             self.persist(next);

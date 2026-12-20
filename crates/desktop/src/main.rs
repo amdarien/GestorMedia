@@ -315,6 +315,8 @@ impl Desktop {
                     self.drives = drives;
                     self.list_view = prefs.prefer_list;
                     self.prefs = prefs;
+                    self.prefs.appearance.merge_shortcuts();
+                    self.prefs.motion = self.prefs.appearance.animations_enabled;
                     self.library_data = library;
                     self.filter();
                     self.status = format!("{} títulos guardados en el equipo", self.visible.len());
@@ -1185,9 +1187,10 @@ impl eframe::App for Desktop {
                         return;
                     }
                     ui.horizontal(|ui|{
-                   ui.label(RichText::new(if self.tab==2&&self.journal.open{"Historial"}else if self.tab==6&&self.news{"Novedades"}else if self.tab==2{"Renombrar por lotes"}else if self.tab==5{"Traslados entre discos"}else{TABS[self.tab]}).font(FontId::new(if compact{24.}else{28.},theme::heading(ui))));
+                   ui.label(RichText::new(if self.tab==2&&self.journal.open{"Historial"}else if self.tab==6&&self.news{"Novedades"}else if self.tab==6&&ui.available_width()>590.{"Apariencia y personalización"}else if self.tab==2{"Renombrar por lotes"}else if self.tab==5{"Traslados entre discos"}else{TABS[self.tab]}).font(FontId::new(if compact{24.}else{28.},theme::heading(ui))));
                     if self.tab==6{ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
-                        if ui.button(if self.news{"Preferencias"}else{"Novedades"}).clicked(){self.news=!self.news;}
+                        if theme::animated_button(ui,if self.news{"Preferencias"}else{"Novedades"},false).clicked(){self.news=!self.news;}
+                        if !self.news && theme::animated_button(ui,"Atajos",true).clicked(){self.shell.jump_keys=true;}
                     });}
                     if self.tab==0 && self.browser.current().is_some() {ui.with_layout(Layout::right_to_left(Align::Center),|ui|{if ui.button("Ver unidades").clicked(){self.browser=Default::default();}});}
                 });
@@ -1308,6 +1311,11 @@ fn main() -> eframe::Result {
                     && std::env::var_os("GESTORMEDIA_MEDIUM_TEST").is_some()
                 {
                     [960., 540.]
+                } else if std::env::args_os().nth(1).as_deref()
+                    == Some(std::ffi::OsStr::new("--smoke"))
+                    && std::env::var_os("GESTORMEDIA_SCALE_TEST").is_some()
+                {
+                    [1440., 920.]
                 } else {
                     [1280., 800.]
                 },
@@ -1328,6 +1336,12 @@ fn main() -> eframe::Result {
             };
             if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--smoke")) {
                 app.smoke = true;
+                if let Some(scale) = std::env::var("GESTORMEDIA_SCALE_TEST")
+                    .ok()
+                    .and_then(|v| v.parse::<u16>().ok())
+                {
+                    app.prefs.appearance.ui_scale_percent = scale.clamp(75, 175);
+                }
                 if std::env::var_os("GESTORMEDIA_RED_TEST").is_some() {
                     app.prefs.appearance.accent_color = "#ff3333".into();
                 }

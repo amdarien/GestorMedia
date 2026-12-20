@@ -1060,6 +1060,17 @@ impl Desktop {
         }
         changed
     }
+    pub fn request_undo(&mut self) {
+        self.journal.load(false, 0);
+        if let Some(info) = self.journal.undo_latest() {
+            self.undo_info = Some(info);
+            self.journal.open = false;
+            self.confirm = Some(true);
+        } else {
+            self.journal.open = false;
+            self.status = "No hay un lote para deshacer.".into();
+        }
+    }
     pub fn rename(&mut self, ui: &mut Ui) {
         let p = palette();
         let w = ui.available_width();
@@ -1109,15 +1120,7 @@ impl Desktop {
             ui.horizontal(|ui| {
                 ui.spacing_mut().button_padding.x = if small { 10. } else { 17. };
                 if action(ui, "Deshacer lote", false, true) {
-                    self.journal.load(false, 0);
-                    if let Some(info) = self.journal.undo_latest() {
-                        self.undo_info = Some(info);
-                        self.journal.open = false;
-                        self.confirm = Some(true);
-                    } else {
-                        self.journal.open = false;
-                        self.status = "No hay un lote para deshacer.".into();
-                    }
+                    self.request_undo();
                 }
                 let notes_only = ready == 0
                     && conflicts == 0
@@ -1136,7 +1139,9 @@ impl Desktop {
                         format!("Aplicar a {ready} archivos")
                     }
                 };
-                if action(ui, &title, true, can || conflicts > 0 || notes_only) {
+                if action(ui, &title, true, can || conflicts > 0 || notes_only)
+                    || (self.shell.apply_key && (can || conflicts > 0 || notes_only))
+                {
                     if conflicts > 0 {
                         self.batch.only_conflicts = true;
                         self.batch.scroll_top = true;

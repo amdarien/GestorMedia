@@ -8,6 +8,8 @@ pub struct Chrome {
     logo: Option<TextureHandle>,
     query: String,
     index: usize,
+    pub jump_keys: bool,
+    pub apply_key: bool,
     capture: Option<String>,
     notice: String,
 }
@@ -28,7 +30,27 @@ fn combination(ctx: &Context) -> Option<String> {
                 ..
             } = e
             {
-                if m.ctrl || m.alt {
+                if !m.mac_cmd
+                    && ((m.ctrl != m.alt)
+                        || (!m.ctrl
+                            && !m.alt
+                            && matches!(
+                                key,
+                                Key::F1
+                                    | Key::F2
+                                    | Key::F3
+                                    | Key::F4
+                                    | Key::F5
+                                    | Key::F6
+                                    | Key::F7
+                                    | Key::F8
+                                    | Key::F9
+                                    | Key::F10
+                                    | Key::F11
+                                    | Key::F12
+                            )))
+                    && *key != Key::Escape
+                {
                     return Some(format!(
                         "{}{}{}{}",
                         if m.ctrl { "Ctrl+" } else { "" },
@@ -54,38 +76,247 @@ impl Desktop {
         self.shell.capture = None;
     }
     pub fn shortcuts_panel(&mut self, ui: &mut Ui) {
-        ui.collapsing("Atajos de teclado", |ui| {
-            let mut next = self.prefs.clone();
-            for name in std::iter::once("Comandos").chain(TABS) {
-                ui.horizontal(|ui| {
-                    let value = next
-                        .appearance
-                        .keybindings
-                        .get(name)
-                        .cloned()
-                        .unwrap_or_default();
-                    let label = if self.shell.capture.as_deref() == Some(name) {
-                        "Pulsa Ctrl o Alt y una tecla…"
-                    } else {
-                        &value
-                    };
-                    if ui.button(label).clicked() {
-                        self.shell.capture = Some(name.into());
-                        self.shell.notice.clear();
-                    }
-                    ui.label(name);
+        let section = card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.heading("Atajos de teclado");
+                if theme::animated_button(ui, "Restablecer atajos", false).clicked() {
+                    let mut next = self.prefs.clone();
+                    next.appearance.keybindings = appearance::bindings();
+                    self.persist(next);
+                }
+            });
+            muted(
+                ui,
+                "Pulsa una combinación para cambiarla. Los atajos funcionan dentro de GestorMedia.",
+            );
+            let cols = if ui.available_width() >= 800. { 2 } else { 1 };
+            let actions = [
+                ("Comandos", "Paleta de comandos"),
+                ("Abrir", "Analizar carpeta"),
+                ("Aplicar", "Aplicar renombrado"),
+                ("Deshacer", "Deshacer último lote"),
+                ("Inspector", "Alternar inspector"),
+                ("Lateral", "Alternar barra lateral"),
+                ("Historial", "Historial de lotes"),
+            ];
+            let mut row = |ui: &mut Ui, key: &str, name: &str| {
+                let value = self
+                    .prefs
+                    .appearance
+                    .keybindings
+                    .get(key)
+                    .map(String::as_str)
+                    .unwrap_or("");
+                let caption = if value.is_empty() {
+                    "Sin asignar".into()
+                } else {
+                    value.replace("Backslash", "\\").replace("+", " + ")
+                };
+                Frame::new()
+                    .fill(palette().deep)
+                    .inner_margin(8)
+                    .corner_radius(10)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if theme::animated_button(ui, &caption, true)
+                                    .on_hover_text(format!("Cambiar atajo de {name}"))
+                                    .clicked()
+                                {
+                                    self.shell.capture = Some(key.into());
+                                    self.shell.notice.clear();
+                                }
+                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                    ui.label(name);
+                                });
+                            });
+                        });
+                    });
+            };
+            ui.spacing_mut().item_spacing.y = 8.;
+            ui.columns(cols, |columns| {
+                for (i, (key, name)) in actions
+                    .into_iter()
+                    .chain(TABS.into_iter().map(|s| (s, s)))
+                    .enumerate()
+                {
+                    row(&mut columns[i % cols], key, name);
+                }
+            });
+        });
+        if std::mem::take(&mut self.shell.jump_keys)
+            || (self.smoke && std::env::var_os("GESTORMEDIA_KEYS_TEST").is_some())
+        {
+            section
+                .response
+                .scroll_to_me_animation(Some(Align::Min), style::ScrollAnimation::none());
+        }
+        if let Some(name) = self.shell.capture.clone() {
+            let modal=Modal::new(Id::new("bind-key")).show(ui.ctx(),|ui|{
+                ui.set_width((ui.ctx().screen_rect().width()-80.).clamp(220.,400.));
+                ui.heading(format!("Atajo · {name}"));
+                ui.label("Pulsa Ctrl o Alt y una tecla. Puedes añadir Mayús o usar F1 a F12 sin modificadores.");
+                if !self.shell.notice.is_empty(){ui.colored_label(palette().warning,&self.shell.notice);}
+                ui.horizontal_wrapped(|ui|{
+                    if theme::animated_button(ui,"Cancelar",false).clicked(){self.shell.capture=None;}
+                    if theme::animated_button(ui,"Quitar atajo",false).clicked(){self.assign(&name,String::new());}
                 });
-            }
-            if !self.shell.notice.is_empty() {
-                ui.colored_label(palette().error, &self.shell.notice);
-            }
-            if ui.button("Restablecer atajos").clicked() {
-                next.appearance.keybindings = appearance::bindings();
+            });
+            if modal.should_close() {
                 self.shell.capture = None;
-                self.shell.notice.clear();
+            }
+        }
+    }
+    fn assign(&mut self, name: &str, k: String) {
+        let mut next = self.prefs.clone();
+        let keys = &mut next.appearance.keybindings;
+        if !k.is_empty() {
+            if let Some((other, _)) = keys.iter().find(|(n, v)| *n != name && **v == k) {
+                self.shell.notice = format!("{k} ya se usa para {other}. Elige otra combinación.");
+                return;
+            }
+            if [
+                "Ctrl+C",
+                "Ctrl+X",
+                "Ctrl+V",
+                "Ctrl+A",
+                "Ctrl+Y",
+                "Ctrl+Shift+Z",
+                "Alt+F4",
+                "Alt+Tab",
+                "Ctrl+Tab",
+                "Ctrl+Plus",
+                "Ctrl+Minus",
+                "Ctrl+0",
+                "Ctrl+Equals",
+            ]
+            .contains(&k.as_str())
+            {
+                self.shell.notice =
+                    format!("{k} está reservado para el sistema o la edición de texto.");
+                return;
+            }
+        }
+        keys.insert(name.into(), k);
+        self.persist(next);
+        self.shell.capture = None;
+        self.shell.notice.clear();
+    }
+    fn handle_keys(&mut self, ctx: &Context, busy: bool) {
+        if self.tab != 6 || self.news {
+            self.shell.capture = None;
+        }
+        let recording = self.shell.capture.clone();
+        if recording.is_some() && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.shell.capture = None;
+            return;
+        }
+        if busy
+            || self.confirm.is_some()
+            || self.tools.confirm.is_some()
+            || self.batch.divert.is_some()
+            || self.shell.open
+            || ctx.memory(|m| {
+                m.any_popup_open() || (recording.is_none() && m.top_modal_layer().is_some())
+            })
+        {
+            return;
+        }
+        let Some(k) = combination(ctx) else {
+            if recording.is_some()
+                && ctx.input(|i| {
+                    i.events
+                        .iter()
+                        .any(|e| matches!(e, egui::Event::Key { pressed: true, .. }))
+                })
+            {
+                self.shell.notice = "Usa Ctrl o Alt con la tecla, o una tecla de función.".into();
+            }
+            return;
+        };
+        let name = if let Some(name) = recording {
+            name
+        } else {
+            let Some((name, _)) = self
+                .prefs
+                .appearance
+                .keybindings
+                .iter()
+                .find(|(_, v)| **v == k)
+            else {
+                return;
+            };
+            if name != "Comandos"
+                && ctx
+                    .memory(|m| m.focused())
+                    .is_some_and(|id| TextEdit::load_state(ctx, id).is_some())
+            {
+                return;
+            }
+            name.clone()
+        };
+        ctx.input_mut(|i| {
+            i.events.retain(|e| {
+                !matches!(
+                    e,
+                    egui::Event::Key { pressed: true, .. } | egui::Event::Text(_)
+                )
+            })
+        });
+        if self.shell.capture.is_some() {
+            self.assign(&name, k);
+            return;
+        }
+        match name.as_str() {
+            "Comandos" => {
+                self.shell.open = true;
+                self.shell.instant = true;
+                self.shell.query.clear();
+                self.shell.index = 0;
+            }
+            "Abrir" => {
+                if self.tab == 2 {
+                    self.journal.open = false;
+                } else {
+                    self.navigate(0);
+                }
+                self.pick_batch();
+            }
+            "Aplicar" if self.tab == 2 && !self.journal.open && self.batch.done.is_none() => {
+                self.shell.apply_key = true
+            }
+            "Deshacer" => {
+                self.navigate(2);
+                self.request_undo();
+            }
+            "Historial" => {
+                self.navigate(2);
+                self.journal.load(false, 0);
+            }
+            "Lateral" => {
+                let mut next = self.prefs.clone();
+                next.appearance.collapsed = !next.appearance.collapsed;
                 self.persist(next);
             }
-        });
+            "Inspector" => {
+                let mut next = self.prefs.clone();
+                next.appearance.inspector_position =
+                    if next.appearance.inspector_position == "hidden" {
+                        "right"
+                    } else {
+                        "hidden"
+                    }
+                    .into();
+                self.persist(next);
+            }
+            _ => {
+                if let Some(i) = TABS.iter().position(|t| *t == name) {
+                    self.navigate(i);
+                }
+            }
+        }
     }
     pub fn top_bar(&mut self, ctx: &Context, busy: bool) {
         let p = palette();
@@ -97,43 +328,8 @@ impl Desktop {
             && self.confirm.is_none()
             && self.tools.confirm.is_none()
             && !ctx.memory(|m| m.any_popup_open());
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.shell.capture = None;
-        }
-        if available && !self.shell.open {
-            if let Some(k) = combination(ctx) {
-                let mut next = self.prefs.clone();
-                if let Some(name) = self.shell.capture.clone() {
-                    if next
-                        .appearance
-                        .keybindings
-                        .iter()
-                        .any(|(n, v)| *n != name && *v == k)
-                        || ["Ctrl+C", "Ctrl+X", "Ctrl+V", "Ctrl+A", "Ctrl+Z", "Alt+F4"]
-                            .contains(&k.as_str())
-                    {
-                        self.shell.notice = format!("{k} ya está en uso.");
-                    } else {
-                        next.appearance.keybindings.insert(name, k);
-                        self.persist(next);
-                        self.shell.capture = None;
-                        self.shell.notice.clear();
-                    }
-                } else if let Some((name, _)) =
-                    next.appearance.keybindings.iter().find(|(_, v)| **v == k)
-                {
-                    if name == "Comandos" {
-                        self.shell.open = true;
-                        self.shell.instant = true;
-                        self.shell.query.clear();
-                        self.shell.index = 0;
-                    } else if let Some(i) = TABS.iter().position(|t| *t == name) {
-                        self.navigate(i);
-                    }
-                }
-            }
-        }
-
+        self.shell.apply_key = false;
+        self.handle_keys(ctx, busy);
         TopBottomPanel::top("command")
             .exact_height(48.)
             .frame(
@@ -765,4 +961,82 @@ fn centered_search_follows_click_focus_and_escape() {
         );
         assert!(!app.shell.open);
     }
+}
+#[test]
+fn shortcuts_record_restore_and_respect_focus() {
+    let ctx = Context::default();
+    let mut app = Desktop {
+        smoke: true,
+        tab: 6,
+        ..Default::default()
+    };
+    let trigger = |app: &mut Desktop, key: Key, ctrl: bool| {
+        let raw = RawInput {
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers {
+                    ctrl,
+                    command: ctrl,
+                    ..Default::default()
+                },
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(raw, |ctx| app.handle_keys(ctx, false));
+        let release = egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let _ = ctx.run(
+            RawInput {
+                events: vec![release],
+                ..Default::default()
+            },
+            |_| {},
+        );
+    };
+    app.shell.capture = Some("Inspector".into());
+    trigger(&mut app, Key::K, true);
+    assert!(app.shell.notice.contains("Comandos"));
+    assert!(!app.shell.open);
+    trigger(&mut app, Key::F6, false);
+    assert_eq!(app.prefs.appearance.keybindings["Inspector"], "F6");
+    assert!(app.shell.capture.is_none());
+    trigger(&mut app, Key::F6, false);
+    assert_eq!(app.prefs.appearance.inspector_position, "hidden");
+    app.shell.capture = Some("Lateral".into());
+    trigger(&mut app, Key::Escape, false);
+    assert!(app.shell.capture.is_none());
+    trigger(&mut app, Key::Backslash, true);
+    assert!(app.prefs.appearance.collapsed);
+    app.tab = 2;
+    trigger(&mut app, Key::Enter, true);
+    assert!(app.shell.apply_key && app.confirm.is_none());
+    app.shell.apply_key = false;
+    let _ = ctx.run(RawInput::default(), |ctx| {
+        CentralPanel::default().show(ctx, |ui| {
+            ui.text_edit_singleline(&mut String::new()).request_focus();
+        });
+    });
+    trigger(&mut app, Key::Enter, true);
+    assert!(!app.shell.apply_key);
+}
+#[test]
+fn keep_existing_bindings_and_explicitly_disabled_keys() {
+    let mut a = appearance::AppearanceSettings::default();
+    a.keybindings.remove("Abrir");
+    a.keybindings.insert("Biblioteca".into(), "Ctrl+O".into());
+    a.keybindings.insert("Inspector".into(), String::new());
+    a.merge_shortcuts();
+    assert_eq!(a.keybindings["Abrir"], "");
+    assert_eq!(a.keybindings["Biblioteca"], "Ctrl+O");
+    assert_eq!(a.keybindings["Inspector"], "");
+    let json = serde_json::to_string(&a).unwrap();
+    assert!(serde_json::from_str::<appearance::AppearanceSettings>(&json).unwrap() == a);
 }

@@ -10,6 +10,7 @@ pub struct Config {
 impl Desktop {
     pub fn persist(&mut self, next: store::Settings) {
         if self.smoke {
+            self.prefs = next;
             return;
         }
         match store::save(&next) {
@@ -122,6 +123,45 @@ impl Desktop {
         });
         changed
     }
+    pub fn metadata_controls(&mut self, ui: &mut Ui) {
+        muted(ui,"Guarda tu clave de TMDB en el Administrador de credenciales. Sin clave, TVmaze permite buscar series.");
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                TextEdit::singleline(&mut self.config.token)
+                    .password(true)
+                    .hint_text("Clave o token de TMDB"),
+            );
+            if theme::animated_button(ui, "Guardar clave", false).clicked() && !self.smoke {
+                let key = self
+                    .config
+                    .token
+                    .trim()
+                    .trim_start_matches("Bearer ")
+                    .trim()
+                    .to_owned();
+                match metadata::tmdb_token("store".into(), Some(key)) {
+                    Ok(_) => {
+                        self.config.token.clear();
+                        self.config.notice = "Clave guardada".into();
+                        self.config.loaded = true
+                    }
+                    Err(e) => self.config.notice = e,
+                }
+            }
+            if theme::animated_button(ui, "Olvidar clave", false).clicked() && !self.smoke {
+                match metadata::tmdb_token("forget".into(), None) {
+                    Ok(_) => {
+                        self.config.notice = "Clave eliminada".into();
+                        self.config.loaded = false
+                    }
+                    Err(e) => self.config.notice = e,
+                }
+            }
+        });
+        if !self.config.notice.is_empty() {
+            ui.label(&self.config.notice);
+        }
+    }
     pub fn settings_ui(&mut self, ui: &mut Ui) {
         if self.news {
             card().show(ui, |ui| {
@@ -137,16 +177,13 @@ impl Desktop {
             });
             return;
         }
+        ui.spacing_mut().item_spacing.y = 14.;
         self.appearance_panel(ui);
-        self.shortcuts_panel(ui);
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             self.updater.panel(ui);
             let mut next = self.prefs.clone();
-            if ui
-                .checkbox(&mut next.updates, "Comprobar al abrir GestorMedia")
-                .changed()
-            {
+            if theme::switch(ui, &mut next.updates, "Comprobar al abrir GestorMedia").changed() {
                 self.persist(next)
             }
         });
@@ -154,53 +191,35 @@ impl Desktop {
             ui.set_width(ui.available_width());
             ui.heading("Biblioteca y renombrado");
             let mut next = self.prefs.clone();
-            if ui
-                .checkbox(
-                    &mut next.prefer_list,
-                    "Abrir la biblioteca en vista de lista",
-                )
-                .changed()
+            if theme::switch(
+                ui,
+                &mut next.prefer_list,
+                "Abrir la biblioteca en vista de lista",
+            )
+            .changed()
             {
                 self.list_view = next.prefer_list;
                 self.persist(next);
             }
             let mut next = self.prefs.clone();
-            if ui
-                .checkbox(
-                    &mut next.show_gaps,
-                    "Avisar de huecos entre capítulos al renombrar",
-                )
-                .changed()
+            if theme::switch(
+                ui,
+                &mut next.show_gaps,
+                "Avisar de huecos entre capítulos al renombrar",
+            )
+            .changed()
             {
                 self.persist(next);
             }
         });
         card().show(ui,|ui|{
  ui.set_width(ui.available_width());
- ui.heading("Metadatos");
- muted(ui,"Guarda tu clave de TMDB en el Administrador de credenciales. Sin clave, TVmaze permite buscar series.");
- ui.horizontal_wrapped(|ui|{
- ui.add(TextEdit::singleline(&mut self.config.token).password(true).hint_text("Clave o token de TMDB"));
- if ui.button("Guardar clave").clicked()&&!self.smoke{
- let key=self.config.token.trim().trim_start_matches("Bearer ").trim().to_owned();
- match metadata::tmdb_token("store".into(),Some(key)){
- Ok(_)=>{self.config.token.clear();self.config.notice="Clave guardada".into();self.config.loaded=true},
- Err(e)=>self.config.notice=e}
- }
- if ui.button("Olvidar clave").clicked()&&!self.smoke{
- match metadata::tmdb_token("forget".into(),None){Ok(_)=>{self.config.notice="Clave eliminada".into();self.config.loaded=false},Err(e)=>self.config.notice=e}
- }
- });
- if !self.config.notice.is_empty(){ui.label(&self.config.notice);}
- });
-        card().show(ui,|ui|{
- ui.set_width(ui.available_width());
  ui.heading("Exclusiones de metadatos");
  muted(ui,"Los nombres se aplican en todos los discos. Una ruta cubre también sus subcarpetas. Las fichas excluidas se gestionan solo en local.");
  ui.horizontal_wrapped(|ui|{
  ui.add(TextEdit::singleline(&mut self.config.exclusion).hint_text("Nombre o ruta"));
- let mut add=ui.button("Añadir").clicked();
- if ui.button("Elegir carpeta").clicked(){if let Some(p)=rfd::FileDialog::new().pick_folder(){self.config.exclusion=p.display().to_string();add=true}}
+ let mut add=theme::animated_button(ui,"Añadir",false).clicked();
+ if theme::animated_button(ui,"Elegir carpeta",false).clicked(){if let Some(p)=rfd::FileDialog::new().pick_folder(){self.config.exclusion=p.display().to_string();add=true}}
  let value=self.config.exclusion.trim().to_string();
  if add&&!value.is_empty()&&!self.prefs.exclusions.iter().any(|s|s.eq_ignore_ascii_case(&value)){let mut next=self.prefs.clone();next.exclusions.push(value);self.persist(next);self.config.exclusion.clear();}
  });

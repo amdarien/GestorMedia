@@ -1,5 +1,10 @@
 # Novedades de GestorMedia
 
+## 2.1.6 · Apariencia y atajos
+- Ajustes en tarjetas adaptables con interruptores deslizantes. Puedes desactivar las animaciones en Diseño y paneles.
+- En Atajos, pulsa una combinación para cambiarla o quitarla. Ctrl+O elige una carpeta y Ctrl+H abre el historial.
+- En Renombrar, Ctrl+Enter revisa el lote antes de aplicar. Ctrl+Z solicita confirmación para deshacer. Los campos de texto conservan sus atajos de edición.
+
 ## 2.1.5 · Vídeos y archivos asociados
 - En Renombrar, cada vídeo ocupa una fila. Pulsa la flecha para ver sus NFO y subtítulos. Los grupos con conflictos aparecen primero y se abren automáticamente.
 - Pulsa «NFO sin asociar», busca una ficha y elige su vídeo. Revisa el nombre antes de aplicar. Para deshacer el vínculo manual, haz clic derecho sobre el NFO.

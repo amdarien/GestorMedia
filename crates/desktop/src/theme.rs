@@ -375,3 +375,119 @@ pub fn magnetic(ui: &Ui, res: &Response, motion: bool) -> Vec2 {
             .animate_value_with_time(res.id.with("mag-y"), delta.y, 0.12),
     )
 }
+fn tween(ui: &Ui, id: Id, on: bool) -> f32 {
+    transition(ui.ctx(), id, on, ui.style().animation_time > 0.)
+}
+pub fn animated_button(ui: &mut Ui, name: &str, active: bool) -> Response {
+    let p = palette();
+    let font = FontId::new(
+        14.,
+        if ui.fonts(|f| f.families().contains(&FontFamily::Name("button".into()))) {
+            FontFamily::Name("button".into())
+        } else {
+            FontFamily::Proportional
+        },
+    );
+    let galley =
+        ui.painter()
+            .layout_no_wrap(name.into(), font, if active { p.accent } else { p.text });
+    let (rect, res) = ui.allocate_exact_size(vec2(galley.size().x + 22., 32.), Sense::click());
+    let t = tween(ui, res.id.with("hover"), res.hovered() || res.has_focus());
+    let down = tween(ui, res.id.with("down"), res.is_pointer_button_down_on());
+    let r = if ui.style().animation_time > 0. {
+        rect.translate(vec2(0., down * 2. - t))
+    } else {
+        rect
+    };
+    let pen = ui.painter();
+    pen.rect_filled(r, 9., if active { p.selected } else { p.high });
+    pen.rect_filled(r, 9., p.accent.gamma_multiply(t * 0.13));
+    pen.rect_stroke(
+        r,
+        9.,
+        Stroke::new(1_f32, p.accent.gamma_multiply(t)),
+        StrokeKind::Inside,
+    );
+    pen.galley(r.center() - galley.size() / 2., galley, p.text);
+    res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), name));
+    res.on_hover_cursor(CursorIcon::PointingHand)
+}
+pub fn switch(ui: &mut Ui, value: &mut bool, name: &str) -> Response {
+    let p = palette();
+    let width = ui.available_width();
+    let galley = ui.painter().layout(
+        name.into(),
+        FontId::proportional(14.),
+        p.text,
+        (width - 58.).max(100.),
+    );
+    let (rect, mut res) =
+        ui.allocate_exact_size(vec2(width, (galley.size().y + 6.).max(30.)), Sense::click());
+    if res.clicked() {
+        *value = !*value;
+        res.mark_changed();
+    }
+    res.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, ui.is_enabled(), *value, name));
+    let t = tween(ui, res.id.with("switch"), *value);
+    let hover = tween(ui, res.id.with("hover"), res.hovered() || res.has_focus());
+    let track = Rect::from_center_size(rect.right_center() - vec2(22., 0.), vec2(42., 22.));
+    let pen = ui.painter();
+    pen.galley(
+        rect.left_center() - vec2(0., galley.size().y / 2.),
+        galley,
+        p.text,
+    );
+    pen.rect_filled(track, 11., p.line);
+    pen.rect_filled(track, 11., p.accent.gamma_multiply(t));
+    pen.rect_stroke(
+        track.expand(2.),
+        14.,
+        Stroke::new(1_f32, p.accent.gamma_multiply(hover)),
+        StrokeKind::Outside,
+    );
+    pen.circle_filled(
+        track.left_center() + vec2(11. + 20. * t, 0.),
+        8.,
+        if t > 0.5 { p.on } else { p.text },
+    );
+    res.on_hover_cursor(CursorIcon::PointingHand)
+}
+#[test]
+fn settings_switch_click_and_motion() {
+    let ctx = Context::default();
+    let mut on = false;
+    let mut time = 0.;
+    let mut frame = |events: Vec<eframe::egui::Event>| {
+        time += 0.016;
+        let mut point = Pos2::ZERO;
+        let mut fraction = 0.;
+        let _ = ctx.run(
+            RawInput {
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    let res = switch(ui, &mut on, "Animaciones");
+                    point = res.rect.center();
+                    fraction = transition(ctx, Id::new("sample-state"), on, true);
+                });
+            },
+        );
+        (on, point, fraction)
+    };
+    let (_, pos, _) = frame(vec![]);
+    let press = |pressed| eframe::egui::Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    frame(vec![eframe::egui::Event::PointerMoved(pos), press(true)]);
+    assert!(frame(vec![press(false)]).0);
+    let t = frame(vec![]).2;
+    assert!(t > 0. && t < 1.);
+    assert_eq!(transition(&ctx, Id::new("sample-state"), false, false), 0.);
+    assert_eq!(transition(&ctx, Id::new("sample-state"), true, false), 1.);
+}

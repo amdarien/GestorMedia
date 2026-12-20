@@ -1,4 +1,4 @@
-use super::{bytes, muted, ACCENT, CARD, DIM, LINE, OK};
+use super::{bytes, muted, palette};
 use eframe::egui::*;
 use gestormedia_core::{inventory, scanner::default_video_extensions};
 use std::{
@@ -119,7 +119,7 @@ impl Browser {
     pub fn current(&self) -> Option<PathBuf> {
         self.tabs.get(self.active).map(|t| t.root.clone())
     }
-    pub fn show(&mut self, ui: &mut Ui) -> Option<(PathBuf, bool)> {
+    pub fn show(&mut self, ui: &mut Ui, position: &str) -> Option<(PathBuf, bool)> {
         if self.tabs.is_empty() {
             return None;
         }
@@ -216,13 +216,13 @@ impl Browser {
             }
             return open;
         }
-        let wide = ui.available_width() > 720.;
+        let wide = ui.available_width() > 730. && position == "right";
         let mut click = None;
         let selected = &mut self.selected;
         let rows = &self.matches;
         let height = (ui.ctx().screen_rect().bottom() - ui.cursor().top() - 66.).clamp(165., 580.);
         ui.horizontal_top(|ui| {
-            let width = ui.available_width() - if wide { 245. } else { 0. };
+            let width = ui.available_width() - if wide { 332. } else { 0. };
             ui.allocate_ui_with_layout(vec2(width, height), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(width);
                 ScrollArea::vertical()
@@ -237,11 +237,18 @@ impl Browser {
                                 vec2(ui.available_width(), 33.),
                                 Sense::click(),
                             );
-                            if *selected == Some(idx) || response.hovered() {
+                            if *selected == Some(idx)
+                                || response.hovered()
+                                || (palette().alternate && i % 2 == 1)
+                            {
                                 ui.painter().rect_filled(
                                     rect,
                                     5.,
-                                    if *selected == Some(idx) { LINE } else { CARD },
+                                    if *selected == Some(idx) {
+                                        palette().line
+                                    } else {
+                                        palette().card
+                                    },
                                 );
                             }
                             response.widget_info(|| {
@@ -256,7 +263,7 @@ impl Browser {
                                 ui.painter().rect_stroke(
                                     rect.shrink(1.),
                                     5.,
-                                    Stroke::new(2_f32, ACCENT),
+                                    Stroke::new(2_f32, palette().accent),
                                     StrokeKind::Inside,
                                 );
                             }
@@ -275,10 +282,10 @@ impl Browser {
                                     amber,
                                 );
                             } else {
-                                p.circle_stroke(c, 8., Stroke::new(1.5_f32, OK));
+                                p.circle_stroke(c, 8., Stroke::new(1.5_f32, palette().ok));
                                 p.add(Shape::convex_polygon(
                                     vec![c + vec2(-2., -4.), c + vec2(4., 0.), c + vec2(-2., 4.)],
-                                    OK,
+                                    palette().ok,
                                     Stroke::NONE,
                                 ));
                             }
@@ -302,7 +309,11 @@ impl Browser {
                                     bytes(row.size)
                                 },
                                 FontId::proportional(13.),
-                                if row.dir { ACCENT } else { DIM },
+                                if row.dir {
+                                    palette().accent
+                                } else {
+                                    palette().dim
+                                },
                             );
                             if response.clicked() {
                                 *selected = Some(idx)
@@ -335,7 +346,7 @@ impl Browser {
             if wide {
                 super::card().show(ui, |ui| {
                     ui.vertical(|ui| {
-                        ui.set_width(192.);
+                        ui.set_width(280.);
                         ui.strong("Detalles");
                         if let Some(idx) = *selected {
                             let row = &tab.rows[idx];
@@ -365,6 +376,18 @@ impl Browser {
                 });
             }
         });
+        if !wide && position != "hidden" {
+            if let Some(idx) = *selected {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(&tab.rows[idx].name);
+                    muted(ui, bytes(tab.rows[idx].size));
+                    if ui.button("Copiar ruta").clicked() {
+                        ui.ctx()
+                            .copy_text(root.join(&tab.rows[idx].name).display().to_string());
+                    }
+                });
+            }
+        }
         if let Some((idx, new)) = click {
             open = Some((root.join(&tab.rows[idx].name), new))
         }

@@ -18,6 +18,7 @@ pub struct Profile {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub appearance: super::appearance::AppearanceSettings,
     pub profiles: BTreeMap<String, Profile>,
     pub exclusions: Vec<String>,
     pub motion: bool,
@@ -28,6 +29,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            appearance: Default::default(),
             profiles: BTreeMap::new(),
             exclusions: vec!["Animados".into()],
             motion: true,
@@ -112,6 +114,22 @@ pub enum Update {
     Delta(std::collections::HashSet<String>, Vec<ScannedFile>),
 }
 impl Collection {
+    pub fn has_gap(&self, w: &model::Work) -> bool {
+        w.series
+            && w.seasons.values().any(|ids| {
+                let mut last = None::<u32>;
+                for &id in ids {
+                    let f = &self.files[id];
+                    if let Some(n) = f.detected.episode {
+                        if last.is_some_and(|v| n > v.saturating_add(1)) {
+                            return true;
+                        }
+                        last = Some(last.unwrap_or_default().max(f.episode_end.unwrap_or(n)));
+                    }
+                }
+                false
+            })
+    }
     pub fn reindex(&mut self) {
         self.search = self
             .works

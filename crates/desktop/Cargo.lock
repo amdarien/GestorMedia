@@ -903,13 +903,14 @@ dependencies = [
 
 [[package]]
 name = "gestormedia-desktop"
-version = "2.0.7"
+version = "2.0.8"
 dependencies = [
  "base64",
  "eframe",
  "fluxair-update",
  "gestormedia-core",
  "image",
+ "raw-window-handle",
  "regex",
  "rfd",
  "rusqlite",

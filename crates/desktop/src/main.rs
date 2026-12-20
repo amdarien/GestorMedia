@@ -1,10 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod appearance;
 mod art;
 mod browser;
 mod journal;
 mod metadata;
 mod model;
-mod performance;
+mod shell;
+use appearance::palette;
 mod settings;
 mod store;
 mod theme;
@@ -27,33 +29,26 @@ use std::{
     time::{Duration, Instant},
 };
 
-const BG: Color32 = Color32::from_rgb(16, 18, 22);
-const CARD: Color32 = Color32::from_rgb(25, 28, 34);
-const LINE: Color32 = Color32::from_rgb(43, 48, 56);
-const DIM: Color32 = Color32::from_rgb(169, 179, 190);
-const ACCENT: Color32 = Color32::from_rgb(106, 218, 209);
-const OK: Color32 = Color32::from_rgb(96, 219, 180);
-const TABS: [&str; 8] = [
+const TABS: [&str; 7] = [
     "Mis discos",
     "Biblioteca",
     "Renombrar",
     "Duplicados",
     "Limpieza",
     "Traslados",
-    "Configuración",
-    "Rendimiento",
+    "Apariencia y ajustes",
 ];
 fn card() -> Frame {
     theme::glass()
 }
 fn muted(ui: &mut Ui, s: impl Into<String>) {
-    ui.label(RichText::new(s).color(DIM).size(13.));
+    ui.label(RichText::new(s).color(palette().dim).size(13.));
 }
 fn primary(ui: &mut Ui, s: &str) -> bool {
     ui.add(
-        Button::new(RichText::new(s).strong().color(BG))
+        Button::new(RichText::new(s).color(palette().on))
             .wrap_mode(TextWrapMode::Extend)
-            .fill(ACCENT),
+            .fill(palette().accent),
     )
     .clicked()
 }
@@ -97,7 +92,9 @@ enum Event {
 type SendMsg = mpsc::Sender<Event>;
 #[derive(Default)]
 struct Desktop {
-    monitor: performance::Monitor,
+    applied: Option<appearance::AppearanceSettings>,
+    backdrop: bool,
+    shell: shell::Chrome,
     journal: journal::Journal,
     news: bool,
     gaps: String,
@@ -231,7 +228,16 @@ impl Desktop {
             .iter()
             .enumerate()
             .filter(|(i, w)| {
-                (self.filter == 0 || self.filter == if w.series { 2 } else { 1 })
+                (self.filter == 0
+                    || self.filter == if w.series { 2 } else { 1 }
+                    || (self.filter == 3
+                        && (self.library_data.has_gap(w)
+                            || (!self.library_data.local(w, &self.prefs)
+                                && self
+                                    .library_data
+                                    .info
+                                    .get(&store::key(w))
+                                    .is_none_or(|m| m.source.is_empty())))))
                     && (q.is_empty() || self.library_data.search[*i].contains(&q))
             })
             .map(|(i, _)| i)
@@ -252,8 +258,6 @@ impl Desktop {
             self.rx = None;
             self.mutating = false;
             let ms = self.elapsed.take().unwrap().elapsed().as_millis();
-            self.monitor.record(&self.busy, ms, &event);
-            self.monitor.overlay = false;
             match event {
                 Event::Progress(..) => unreachable!("progress is handled above"),
                 Event::Browse(f, new) => {
@@ -339,7 +343,8 @@ impl Desktop {
                     self.dups = Some(d)
                 }
 
-                Event::Changed(_, msg, library) => {
+                Event::Changed(n, msg, library) => {
+                    let _ = n;
                     self.status = msg;
                     self.journal.open = false;
                     self.browser = browser::Browser::default();
@@ -416,6 +421,7 @@ impl Desktop {
             ui.horizontal(|ui| {
                 ui.add(
                     TextEdit::singleline(&mut self.path)
+                        .font(TextStyle::Monospace)
                         .margin(Margin::symmetric(10, 7))
                         .desired_width((ui.available_width() - 108.).max(100.))
                         .hint_text("Pega una ruta o arrastra una carpeta"),
@@ -451,7 +457,10 @@ impl Desktop {
         });
         ui.add_space(10.);
         if browsing {
-            if let Some((root, new)) = self.browser.show(ui) {
+            if let Some((root, new)) = self
+                .browser
+                .show(ui, &self.prefs.appearance.inspector_position)
+            {
                 open = Some((root, new))
             }
             if self.browser.current().is_none() {
@@ -460,7 +469,7 @@ impl Desktop {
         }
         if !browsing {
             ui.horizontal(|ui| {
-                ui.heading("Unidades");
+                ui.heading("Unidades detectadas");
                 muted(
                     ui,
                     format!(
@@ -531,6 +540,81 @@ impl Desktop {
     }
     fn library(&mut self, ui: &mut Ui) {
         if let Some(id) = self.current {
+            let w = &self.library_data.works[id];
+            let ids = w.seasons.values().flatten();
+            let total = ids.clone().fold(0u64, |sum, &i| {
+                sum.saturating_add(self.library_data.files[i].size_bytes)
+            });
+            let mut target = None;
+            if let Some(&i) = ids.clone().next() {
+                let folder = &self.library_data.files[i].parent_dir;
+                card().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_top(|ui| {
+                        if ui.available_width() > 640. {
+                            if let Some(texture) = self.posters.texture(ui.ctx(), &self.edit.poster)
+                            {
+                                ui.add(Image::new((texture, vec2(104., 156.))).corner_radius(12));
+                            } else {
+                                let (rect, _) =
+                                    ui.allocate_exact_size(vec2(104., 156.), Sense::hover());
+                                ui.painter().rect_filled(rect, 12., palette().selected);
+                                let initials: String = w
+                                    .title
+                                    .split_whitespace()
+                                    .take(2)
+                                    .filter_map(|s| s.chars().next())
+                                    .collect();
+                                ui.painter().text(
+                                    rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    initials.to_uppercase(),
+                                    FontId::new(32., theme::heading(ui)),
+                                    palette().accent,
+                                );
+                            }
+                        }
+                        ui.vertical(|ui| {
+                            ui.set_width(ui.available_width());
+                            ui.heading(&self.edit.title);
+                            muted(
+                                ui,
+                                format!(
+                                    "{}   ·   {} vídeos   ·   {}",
+                                    if w.series {
+                                        format!("{} temporadas", w.seasons.len())
+                                    } else {
+                                        "Película".into()
+                                    },
+                                    ids.clone().count(),
+                                    bytes(total)
+                                ),
+                            );
+                            ui.add(Label::new(RichText::new(folder).monospace()).truncate())
+                                .on_hover_text(folder);
+                            if self.library_data.has_gap(w) {
+                                ui.colored_label(palette().warning, "Hay huecos entre episodios");
+                            }
+                            ui.horizontal_wrapped(|ui| {
+                                if primary(ui, "Abrir en Renombrar") {
+                                    target = Some((2, folder.clone()));
+                                }
+                                if ui.button("Trasladar carpeta").clicked() {
+                                    target = Some((5, folder.clone()));
+                                }
+                            });
+                        });
+                    });
+                });
+            }
+            if let Some((tab, path)) = target {
+                self.path = path;
+                self.recursive = false;
+                self.tab = tab;
+                self.journal.open = false;
+                self.scan();
+                return;
+            }
             self.ficha(ui, id);
             if self.current.is_none() {
                 return;
@@ -547,11 +631,12 @@ impl Desktop {
                     .id_salt((id, season))
                     .default_open(w.seasons.len() <= 2)
                     .show(ui, |ui| {
+                        if w.series{if let Some(&first)=items.first(){if ui.button("Renombrar carpeta de esta temporada").clicked(){ui.ctx().data_mut(|d|d.insert_temp(Id::new("rename_folder"),self.library_data.files[first].parent_dir.clone()));}}}
                         for &i in items {
                             let f = &self.library_data.files[i];
                             ui.horizontal_wrapped(|ui| {
                                 if let Some(n) = f.detected.episode {
-                                    ui.colored_label(ACCENT, format!("Cap. {n:02}"));
+                                    ui.colored_label(palette().accent, format!("Cap. {n:02}"));
                                 }
                                 ui.strong(&f.file_name);
                                 muted(ui, bytes(f.size_bytes));
@@ -586,7 +671,7 @@ impl Desktop {
                 self.search.clear();
                 changed = true;
             }
-            for (i, t) in ["Todos", "Películas", "Series"].iter().enumerate() {
+            for (i, t) in ["Todos", "Películas", "Series", "Salud"].iter().enumerate() {
                 changed |= ui.selectable_value(&mut self.filter, i, *t).changed()
             }
             if ui
@@ -599,6 +684,9 @@ impl Desktop {
                 self.filter()
             }
         });
+        if self.filter == 3 {
+            muted(ui,"Títulos sin identificar o con huecos entre episodios. Abre una ficha para revisarla.");
+        }
         self.metadata_bar(ui);
         if self.list_view {
             ScrollArea::vertical()
@@ -606,6 +694,16 @@ impl Desktop {
                 .show_rows(ui, 56., self.visible.len(), |ui, rows| {
                     for row in rows {
                         let i = self.visible[row];
+                        if palette().alternate && row % 2 == 1 {
+                            ui.painter().rect_filled(
+                                Rect::from_min_size(
+                                    ui.cursor().min,
+                                    vec2(ui.available_width(), 56.),
+                                ),
+                                8.,
+                                palette().card,
+                            );
+                        }
                         let w = &self.library_data.works[i];
                         let meta = self.library_data.info.get(&store::key(w));
                         if theme::work_row(ui, w, meta) {
@@ -674,7 +772,11 @@ impl Desktop {
                     ui.horizontal_wrapped(|ui| {
                         ui.label("Plantilla");
                         changed |= ui
-                            .add(TextEdit::singleline(&mut self.pattern).desired_width(315.))
+                            .add(
+                                TextEdit::singleline(&mut self.pattern)
+                                    .font(TextStyle::Monospace)
+                                    .desired_width(315.),
+                            )
                             .changed();
                         if ui.button("Vaciar").clicked() {
                             self.pattern.clear();
@@ -747,7 +849,7 @@ impl Desktop {
                         };
                         if ui
                             .add(
-                                Label::new(RichText::new(label).color(ACCENT))
+                                Label::new(RichText::new(label).color(palette().accent))
                                     .truncate()
                                     .sense(Sense::click()),
                             )
@@ -780,7 +882,7 @@ impl Desktop {
                 });
                 if invalid {
                     ui.colored_label(
-                        Color32::LIGHT_RED,
+                        palette().error,
                         "Escribe un número de capítulo o deja la casilla vacía.",
                     );
                 } else if self.subtitles {
@@ -790,7 +892,7 @@ impl Desktop {
                     ui.add(
                         Label::new(
                             RichText::new(format!("Huecos en el origen   ·   {}", self.gaps))
-                                .color(Color32::from_rgb(242, 188, 113)),
+                                .color(palette().warning),
                         )
                         .truncate(),
                     )
@@ -820,12 +922,12 @@ impl Desktop {
         let mut apply = false;
         if let Some((_, p)) = &self.preview {
             ui.horizontal_wrapped(|ui| {
-                ui.colored_label(OK, format!("{} listos", p.ready_count));
+                ui.colored_label(palette().ok, format!("{} listos", p.ready_count));
                 ui.colored_label(
                     if p.conflict_count > 0 {
-                        Color32::LIGHT_RED
+                        palette().error
                     } else {
-                        DIM
+                        palette().dim
                     },
                     format!("{} conflictos", p.conflict_count),
                 );
@@ -868,7 +970,7 @@ impl Desktop {
                         )
                     })
                 }) {
-                    ui.colored_label(Color32::LIGHT_RED,if reason.contains("mismo nombre"){"Dos archivos tendrían el mismo nombre. Edita la selección o cambia la numeración."}else{reason});
+                    ui.colored_label(palette().error,if reason.contains("mismo nombre"){"Dos archivos tendrían el mismo nombre. Edita la selección o cambia la numeración."}else{reason});
                 }
             }
             ui.horizontal(|ui| {
@@ -878,11 +980,11 @@ impl Desktop {
                         Layout::left_to_right(Align::Center),
                         |ui| {
                             ui.set_width(preview_width);
-                            ui.label(RichText::new(heading).color(DIM));
+                            ui.label(RichText::new(heading).color(palette().dim));
                         },
                     );
                 }
-                ui.label(RichText::new("Estado").color(DIM));
+                ui.label(RichText::new("Estado").color(palette().dim));
             });
         }
         ScrollArea::vertical()
@@ -941,10 +1043,10 @@ impl Desktop {
                                 let item = &p.items[i];
 
                                 let color = match item.status {
-                                    renamer::PreviewStatus::Ready => OK,
+                                    renamer::PreviewStatus::Ready => palette().ok,
                                     renamer::PreviewStatus::Unchanged
-                                    | renamer::PreviewStatus::Disabled => DIM,
-                                    _ => Color32::LIGHT_RED,
+                                    | renamer::PreviewStatus::Disabled => palette().dim,
+                                    _ => palette().error,
                                 };
                                 ui.allocate_ui_with_layout(
                                     vec2(width, 32.),
@@ -1063,8 +1165,29 @@ impl Desktop {
                         g.paths.len(),
                         bytes(g.bytes)
                     ));
-                    for p in &g.paths {
-                        muted(ui, p)
+                    let cols = if ui.available_width() > 590. { 2 } else { 1 };
+                    for chunk in g.paths.chunks(cols) {
+                        ui.columns(cols, |uis| {
+                            for (i, path) in chunk.iter().enumerate() {
+                                let col = &mut uis[i];
+                                col.strong(
+                                    std::path::Path::new(path)
+                                        .file_name()
+                                        .unwrap_or_default()
+                                        .to_string_lossy(),
+                                );
+                                col.add(
+                                    Label::new(
+                                        RichText::new(path).monospace().color(palette().dim),
+                                    )
+                                    .wrap(),
+                                );
+                                col.label(format!("{} bytes", g.bytes));
+                                if col.button("Copiar ruta").clicked() {
+                                    col.ctx().copy_text(path.clone());
+                                }
+                            }
+                        });
                     }
                 });
             }
@@ -1075,11 +1198,22 @@ impl Desktop {
     }
 }
 impl eframe::App for Desktop {
+    fn clear_color(&self, _: &Visuals) -> [f32; 4] {
+        [0.; 4]
+    }
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
-        theme::background(ctx);
+        self.apply_appearance(ctx, _frame);
+        theme::background(ctx, self.backdrop);
         self.poll(ctx);
+        if let Some(path) = ctx.data_mut(|d| d.remove_temp::<String>(Id::new("rename_folder"))) {
+            self.path = path;
+            self.tab = 2;
+            self.recursive = false;
+            self.journal.open = false;
+            self.scan();
+        }
         let animation_time = if self.prefs.motion && !self.smoke {
-            0.14
+            0.12
         } else {
             0.
         };
@@ -1156,11 +1290,7 @@ impl eframe::App for Desktop {
                         self.tab += 1;
                     }
                 }
-                if self.smoke_frame % 4 == 2
-                    && !(self.tab == 7
-                        && self.monitor.warming()
-                        && std::env::var_os("GESTORMEDIA_SAMPLE_TEST").is_some())
-                {
+                if self.smoke_frame % 4 == 2 {
                     ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()))
                 }
             } else if self.smoke_frame > 0 {
@@ -1189,11 +1319,7 @@ impl eframe::App for Desktop {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
                 return;
             }
-            if self.tab == 7 {
-                ctx.request_repaint_after(Duration::from_millis(80))
-            } else {
-                ctx.request_repaint();
-            }
+            ctx.request_repaint();
         }
         let busy = self.rx.is_some();
         if self.mutating && ctx.input(|i| i.viewport().close_requested()) {
@@ -1212,27 +1338,22 @@ impl eframe::App for Desktop {
                 self.scan()
             }
         }
-        let compact = ctx.screen_rect().width() < 830. || ctx.screen_rect().height() < 610.;
+        let compact = ctx.screen_rect().width() < 1024. || ctx.screen_rect().height() < 610.;
+        self.top_bar(ctx, busy);
         TopBottomPanel::bottom("status")
-            .frame(Frame::new().fill(CARD).inner_margin(10))
+            .frame(
+                Frame::new()
+                    .fill(palette().deep)
+                    .inner_margin(Margin::symmetric(16, 4)),
+            )
             .show(ctx, |ui| {
+                ui.spacing_mut().interact_size.y = 20.;
                 ui.horizontal_wrapped(|ui| {
                     if busy {
                         if self.prefs.motion {
                             ui.spinner();
                         }
                         ui.strong(&self.busy);
-                        if self.tab != 7
-                            && ui
-                                .button(if self.monitor.overlay {
-                                    "Volver"
-                                } else {
-                                    "Rendimiento"
-                                })
-                                .clicked()
-                        {
-                            self.monitor.overlay = !self.monitor.overlay;
-                        }
                         let (n, t) = self.progress;
                         if t > 0 && n <= t {
                             ui.add(
@@ -1254,176 +1375,15 @@ impl eframe::App for Desktop {
                             self.cancel.store(true, Ordering::Relaxed)
                         }
                     } else {
-                        ui.add(Label::new(RichText::new(&self.status).size(13.)).truncate())
-                            .on_hover_text(&self.status);
+                        ui.add(
+                            Label::new(RichText::new(&self.status).monospace().size(12.))
+                                .truncate(),
+                        )
+                        .on_hover_text(&self.status);
                     }
                 });
             });
-        let mut nav = |ui: &mut Ui| {
-            ui.add_enabled_ui(!busy, |ui| {
-                if compact {
-                    ui.menu_button("Secciones", |ui| {
-                        ui.set_min_width(185.);
-                        for i in [0, 1, 2, 3, 4, 5, 7, 6] {
-                            let t = &TABS[i];
-                            if ui.selectable_label(self.tab == i, *t).clicked() {
-                                self.tab = i;
-                                ui.close_menu();
-                            }
-                        }
-                    });
-                } else {
-                    for i in [0, 1, 2, 3, 4, 5, 7, 6] {
-                        let t = &TABS[i];
-                        if !compact && (i == 2 || i == 6) {
-                            if i == 6 {
-                                ui.add_space((ui.available_height() - 110.).max(0.));
-                            } else {
-                                ui.add_space(6.);
-                            }
-                            ui.separator();
-                        }
-                        {
-                            let (rect, response) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), 40.),
-                                Sense::click(),
-                            );
-                            let active = i == self.tab;
-                            let color = if active { Color32::WHITE } else { DIM };
-                            let p = ui.painter();
-
-                            let hover = theme::transition(
-                                ctx,
-                                response.id.with("hover"),
-                                response.hovered(),
-                                self.prefs.motion && !self.smoke,
-                            );
-                            p.rect_filled(
-                                rect,
-                                12.,
-                                if active {
-                                    Color32::from_rgb(31, 65, 65)
-                                } else {
-                                    Color32::from_white_alpha((hover * 20.) as u8)
-                                },
-                            );
-                            response.widget_info(|| {
-                                WidgetInfo::selected(
-                                    WidgetType::SelectableLabel,
-                                    response.enabled(),
-                                    active,
-                                    *t,
-                                )
-                            });
-                            if response.has_focus() {
-                                p.rect_stroke(
-                                    rect.shrink(1.),
-                                    12.,
-                                    Stroke::new(
-                                        if response.has_focus() { 2_f32 } else { 1_f32 },
-                                        ACCENT.gamma_multiply(if response.has_focus() {
-                                            1.
-                                        } else {
-                                            0.55
-                                        }),
-                                    ),
-                                    StrokeKind::Inside,
-                                );
-                            }
-                            let c = rect.left_center() + vec2(20., 0.);
-                            let stroke = Stroke::new(1.6_f32, if active { ACCENT } else { DIM });
-                            match i {
-                                0 => {
-                                    p.rect_stroke(
-                                        Rect::from_center_size(c, vec2(18., 14.)),
-                                        3.,
-                                        stroke,
-                                        StrokeKind::Middle,
-                                    );
-                                    p.line_segment([c + vec2(-8., 1.), c + vec2(8., 1.)], stroke);
-                                    p.circle_filled(c + vec2(5., 4.), 1.1, stroke.color);
-                                }
-                                1 => {
-                                    for (a, b) in [(-5., -5.), (-5., 5.), (5., 5.), (5., -5.)] {
-                                        p.rect_stroke(
-                                            Rect::from_center_size(c + vec2(a, b), vec2(6., 6.)),
-                                            1.,
-                                            stroke,
-                                            StrokeKind::Middle,
-                                        );
-                                    }
-                                }
-                                2 => {
-                                    p.line_segment(
-                                        [c + vec2(-6., 6.), c + vec2(6., -6.)],
-                                        Stroke::new(3_f32, stroke.color),
-                                    );
-                                    p.line_segment([c + vec2(-1., 8.), c + vec2(8., 8.)], stroke);
-                                }
-                                4..=7 => theme::icon(p, i, c, stroke),
-                                _ => {
-                                    for off in [-3., 3.] {
-                                        p.rect_stroke(
-                                            Rect::from_center_size(
-                                                c + vec2(off, off),
-                                                vec2(11., 12.),
-                                            ),
-                                            2.,
-                                            stroke,
-                                            StrokeKind::Middle,
-                                        );
-                                    }
-                                }
-                            }
-                            p.text(
-                                rect.left_center() + vec2(42., 0.),
-                                Align2::LEFT_CENTER,
-                                *t,
-                                FontId::proportional(15.),
-                                color,
-                            );
-                            if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                self.tab = i
-                            }
-                        }
-                    }
-                }
-            });
-        };
-        if compact {
-            TopBottomPanel::top("tabs").show(ctx, |ui| {
-                ui.horizontal(nav);
-            });
-        } else {
-            SidePanel::left("nav")
-                .resizable(false)
-                .exact_width(204.)
-                .frame(
-                    Frame::new()
-                        .fill(Color32::from_rgb(21, 24, 29))
-                        .inner_margin(15),
-                )
-                .show(ctx, |ui| {
-                    ui.add_space(10.);
-                    ui.horizontal(|ui| {
-                        let (rect, _) = ui.allocate_exact_size(vec2(27., 27.), Sense::hover());
-                        let p = ui.painter();
-                        p.rect_filled(rect, 8., Color32::from_rgb(40, 158, 149));
-                        let c = rect.center();
-                        p.add(Shape::convex_polygon(
-                            vec![c + vec2(-4., -7.), c + vec2(7., 0.), c + vec2(-4., 7.)],
-                            Color32::WHITE,
-                            Stroke::NONE,
-                        ));
-                        ui.label(RichText::new("GestorMedia").strong().size(19.));
-                    });
-
-                    ui.add_space(12.);
-                    ui.separator();
-                    ui.add_space(10.);
-                    nav(ui);
-                });
-        }
+        self.sidebar(ctx, busy);
         CentralPanel::default()
             .frame(
                 Frame::new()
@@ -1431,16 +1391,9 @@ impl eframe::App for Desktop {
                     .inner_margin(if compact { 12 } else { 24 }),
             )
             .show(ctx, |ui| {
-                if self.monitor.overlay||self.tab==7{
-                    ui.horizontal(|ui|{
-                        ui.label(RichText::new("Rendimiento").font(FontId::new(26.,theme::heading(ui))));
-                        if ui.add_enabled(!busy,Button::new("Actualizar discos")).clicked(){self.drives();}
-                    });
-                    ScrollArea::vertical().id_salt("perf").show(ui,|ui|self.performance(ui));return;
-                }
                 ui.add_enabled_ui(!busy, |ui| {
                     ui.horizontal(|ui|{
-                   ui.label(RichText::new(if self.tab==2&&self.journal.open{"Historial"}else if self.tab==6&&self.news{"Novedades"}else{TABS[self.tab]}).font(FontId::new(if compact{22.}else{28.},theme::heading(ui))));
+                   ui.label(RichText::new(if self.tab==2&&self.journal.open{"Historial"}else if self.tab==6&&self.news{"Novedades"}else if self.tab==2{"Renombrar por lotes"}else if self.tab==5{"Traslados entre discos"}else{TABS[self.tab]}).font(FontId::new(if compact{24.}else{28.},theme::heading(ui))));
                    if self.tab==2 {
                         ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
                             if ui.button(if self.journal.open{"Volver"}else{"Historial"}).clicked(){
@@ -1456,7 +1409,7 @@ impl eframe::App for Desktop {
                 });
                 if !compact && self.tab==0 && self.browser.current().is_none(){muted(ui,"Explora una unidad o analiza una carpeta para añadir sus vídeos a la biblioteca.");}
                     if let Some(s) = self.scan.as_ref().filter(|_| matches!(self.tab, 2 | 3 | 5) && !(self.tab==2&&self.journal.open)) {
-                        ui.add(Label::new(RichText::new(&s.directory).color(DIM)).truncate())
+                        ui.add(Label::new(RichText::new(&s.directory).monospace().color(palette().dim)).truncate())
                             .on_hover_text(&s.directory);
                     }
                     ui.add_space(10.);
@@ -1525,6 +1478,7 @@ fn main() -> eframe::Result {
         .expect("No se pudo proteger la instalación");
     let opts = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
+            .with_transparent(true)
             .with_icon(
                 eframe::icon_data::from_png_bytes(include_bytes!(
                     "../../../src-tauri/icons/128x128.png"
@@ -1541,7 +1495,7 @@ fn main() -> eframe::Result {
                 {
                     [960., 540.]
                 } else {
-                    [1100., 720.]
+                    [1280., 800.]
                 },
             )
             .with_min_inner_size([550., 510.]),
@@ -1551,72 +1505,7 @@ fn main() -> eframe::Result {
         concat!("GestorMedia ", env!("CARGO_PKG_VERSION")),
         opts,
         Box::new(|cc| {
-            if let Some(bytes) = std::env::var_os("WINDIR")
-                .and_then(|dir| std::fs::read(PathBuf::from(dir).join("Fonts/segoeui.ttf")).ok())
-            {
-                let mut fonts = FontDefinitions::default();
-                fonts
-                    .font_data
-                    .insert("ui".into(), FontData::from_owned(bytes).into());
-                fonts
-                    .families
-                    .get_mut(&FontFamily::Proportional)
-                    .unwrap()
-                    .insert(0, "ui".into());
-                if let Some(b) = std::env::var_os("WINDIR")
-                    .and_then(|d| std::fs::read(PathBuf::from(d).join("Fonts/seguisb.ttf")).ok())
-                {
-                    fonts
-                        .font_data
-                        .insert("semibold".into(), FontData::from_owned(b).into());
-                }
-                let mut names = fonts.families[&FontFamily::Proportional].clone();
-                if fonts.font_data.contains_key("semibold") {
-                    names.insert(0, "semibold".into());
-                }
-                fonts
-                    .families
-                    .insert(FontFamily::Name("title".into()), names);
-                cc.egui_ctx.set_fonts(fonts)
-            }
-            let mut style = (*cc.egui_ctx.style()).clone();
-            style.spacing.interact_size.y = 30.;
-            style.spacing.text_edit_width = 215.;
-            style.visuals = Visuals::dark();
-            style.visuals.window_corner_radius = CornerRadius::same(14);
-            style.visuals.selection.stroke = Stroke::new(1_f32, ACCENT);
-            for widget in [
-                &mut style.visuals.widgets.noninteractive,
-                &mut style.visuals.widgets.inactive,
-                &mut style.visuals.widgets.hovered,
-                &mut style.visuals.widgets.active,
-                &mut style.visuals.widgets.open,
-            ] {
-                widget.corner_radius = CornerRadius::same(9)
-            }
-            style.visuals.panel_fill = CARD;
-            style.visuals.window_fill = CARD;
-            style.visuals.extreme_bg_color = Color32::from_rgb(14, 17, 20);
-            style.visuals.widgets.inactive.bg_stroke =
-                Stroke::new(1.0_f32, Color32::from_rgb(55, 62, 69));
-            style.visuals.widgets.inactive.bg_fill = LINE;
-            style.visuals.widgets.inactive.weak_bg_fill = LINE;
-            style.visuals.selection.bg_fill = Color32::from_rgb(32, 82, 82);
-            style.visuals.override_text_color = Some(Color32::from_rgb(231, 235, 245));
-            style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, LINE);
-            style.visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(56, 65, 74);
-            style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT);
-            style.spacing.item_spacing = vec2(10., 9.);
-            style.spacing.button_padding = vec2(11., 7.);
-            style
-                .text_styles
-                .insert(TextStyle::Body, FontId::proportional(15.));
-            style
-                .text_styles
-                .insert(TextStyle::Button, FontId::proportional(14.));
-            style.interaction.tooltip_delay = 0.65;
-            style.spacing.scroll.floating_allocated_width = 5.;
-            cc.egui_ctx.set_style(style);
+            appearance::fonts(&cc.egui_ctx);
             let mut app = Desktop {
                 first: 1,
                 pattern: "{nombre} S{temp:02}E{cap:02}.{ext}".into(),

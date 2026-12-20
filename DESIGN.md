@@ -1,23 +1,16 @@
-# Interfaz de GestorMedia 2
+# Obsidian Desktop
 
-El usuario debe poder contestar tres preguntas de un vistazo. ¿Dónde estoy? ¿Sobre qué carpeta trabajo? ¿Qué pasará al pulsar el botón principal?
+Las maquetas y las dos guías de Stitch de GestorMedia 3.0 son la referencia visual de la rama nativa 2.1. Si la carpeta local de referencia está disponible, consúltala al diseñar. No publiques los archivos de trabajo, los datos personales ni las cifras de muestra.
 
-## Composición
+## Ventana
 
-- Fondo grafito #101216, panel #191C22, línea #2B3038, texto secundario #A9B3BE y acción #6ADAD1 con texto oscuro. Reserva el rojo para riesgos y conflictos. Acompaña cada color de estado con palabras.
-- Segoe UI para lectura y Semibold para títulos. Título de vista de 28 puntos lógicos o 22 en compacto, cuerpo de 15 y texto secundario de 13. Márgenes de 24 o 12, separación de 9 a 10 entre controles y radios de 12 a 14 en paneles.
-- Una acción destacada por tarea. Agrupa el selector con su ruta. Los resultados largos usan filas y desplazamiento vertical. Evita encerrar cada elemento en un panel.
-- Barra lateral con Configuración al pie. Con menos de 830 puntos de ancho o 610 de alto, usa el menú Secciones. Conserva el título visible. No dependas de una resolución concreta para envolver controles.
-- Carteles reales cuando existan. Si faltan, usa iniciales o el título numérico. Ofrece una lista compacta y el mismo acceso a la ficha en ambas vistas.
-- Objetivos de interacción preferiblemente de 32 puntos o más, foco visible y opciones operables con teclado. Transiciones breves de 140 ms que respetan Reducir movimiento.
+- Barra de comandos de 48 puntos con ruta de navegación, búsqueda global, escala, material e inspector. Ctrl+K abre la búsqueda.
+- Lateral de 220 a 260 puntos. A menos de 1024 puntos se reduce a 64. Separa las herramientas de Mis discos y Biblioteca. El almacenamiento local y los ajustes van al pie.
+- Fondo #0E1513, panel lateral #161D1B, tarjetas #1A211F, texto #DDE4E1 y acento #4FDBC8. Usa #FFB59E para huecos y ocupación superior al 85 %. Tema claro Paper con fondo #F4FBF8 y acción #006B5F.
+- Red Hat Display para títulos, Instrument Sans para texto y Red Hat Mono para rutas, plantillas y medidas. Mínimo 12 puntos. Fuentes incluidas bajo sus licencias OFL.
+- Espaciado base de 4 y 8 puntos. Esquinas de 6, 10, 12, 16 y 20. Carteles 2:3, tarjetas de disco desde 260 puntos, inspector a la derecha o debajo. Mantén la vista compacta funcional.
+- Estado interactivo de 120 ms y movimiento opcional. Usa los colores de appearance.rs para cada tema. Prueba escalas del 75 al 175 % y comprueba teclado, foco y desplazamiento.
 
-## Comprobación de cada cambio
+## Flujo
 
-Revisa 560 × 530, 960 × 540 y 1100 × 720, además de escalado alto. Comprueba rutas largas, ausencia de conexión, unidad desconectada, biblioteca vacía y miles de archivos. Los errores explican la causa y el siguiente paso. Las tareas largas muestran actividad, progreso y cancelación cuando sea segura. Nunca muestres éxito antes de confirmar el resultado.
-
-## Referencias
-
-- [Microsoft Learn, diseño adaptable en Windows](https://learn.microsoft.com/en-us/windows/apps/design/layout/screen-sizes-and-breakpoints-for-responsive-design)
-- [Microsoft Learn, botones y acciones](https://learn.microsoft.com/en-us/windows/apps/design/controls/buttons)
-- [Nielsen Norman Group, heurísticas de usabilidad](https://www.nngroup.com/articles/ten-usability-heuristics/)
-- [W3C, tamaño mínimo de objetivos](https://www.w3.org/WAI/WCAG22/Understanding/target-size-minimum.html), como referencia de accesibilidad para el diseño nativo.
+Al renombrar, la vista previa debe identificar cada vídeo y sus anexos. Muestra conflictos antes de aplicar. Tras un lote mantén la sección abierta y ofrece otra carpeta, historial, deshacer e inicio. Revisa capturas de la aplicación compilada, con datos ficticios en varias resoluciones. Nunca cambies la biblioteca personal para ensayar.

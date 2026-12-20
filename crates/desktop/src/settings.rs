@@ -8,7 +8,7 @@ pub struct Config {
     notice: String,
 }
 impl Desktop {
-    fn persist(&mut self, next: store::Settings) {
+    pub fn persist(&mut self, next: store::Settings) {
         if self.smoke {
             return;
         }
@@ -120,6 +120,8 @@ impl Desktop {
             });
             return;
         }
+        self.appearance_panel(ui);
+        self.shortcuts_panel(ui);
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             self.updater.panel(ui);
@@ -154,13 +156,6 @@ impl Desktop {
                 .changed()
             {
                 self.persist(next);
-            }
-            ui.separator();
-            let mut motion = !self.prefs.motion;
-            if ui.checkbox(&mut motion, "Reducir movimiento").changed() {
-                let mut next = self.prefs.clone();
-                next.motion = !motion;
-                self.persist(next)
             }
         });
         card().show(ui,|ui|{
@@ -209,12 +204,12 @@ impl Desktop {
         let key = store::key(w);
         let series = w.series;
         let local = self.library_data.local(w, &self.prefs);
-        ui.heading(&self.edit.title);
+
         if local {
             muted(ui, "Solo local · Carpeta excluida");
         }
         if !self.edit.genre.is_empty() {
-            ui.colored_label(ACCENT, &self.edit.genre);
+            ui.colored_label(palette().accent, &self.edit.genre);
         }
         if !self.edit.plot.is_empty() {
             ui.label(&self.edit.plot);

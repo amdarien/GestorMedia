@@ -76,7 +76,7 @@ pub struct Posters {
     cache: HashMap<String, Option<TextureHandle>>,
 }
 impl Posters {
-    fn texture(&mut self, ctx: &Context, url: &str) -> Option<TextureId> {
+    pub fn texture(&mut self, ctx: &Context, url: &str) -> Option<TextureId> {
         if url.is_empty() {
             return None;
         }
@@ -106,11 +106,11 @@ impl Posters {
 }
 impl Desktop {
     pub fn gallery(&mut self, ui: &mut Ui) {
-        let cols = ((ui.available_width() - 12.) / 194.).floor().clamp(1., 8.) as usize;
+        let cols = ((ui.available_width() - 12.) / 188.).floor().clamp(1., 10.) as usize;
         let width = ((ui.available_width() - 12. - (cols - 1) as f32 * 13.) / cols as f32)
             .floor()
-            .min(220.);
-        let height = width * 1.31 + 80.;
+            .min(370.);
+        let height = (width - 18.) * 1.5 + 81.;
         if self.visible.is_empty() {
             card().show(ui, |ui| {
                 if self.library_data.works.is_empty() {
@@ -154,17 +154,11 @@ impl Desktop {
                             p.rect_filled(
                                 rect,
                                 17.,
-                                Color32::from_rgba_unmultiplied(
-                                    34,
-                                    39,
-                                    46,
-                                    (196. + 50. * hover
-                                        - if response.is_pointer_button_down_on() {
-                                            30.
-                                        } else {
-                                            0.
-                                        }) as u8,
-                                ),
+                                if hover > 0.1 {
+                                    palette().high
+                                } else {
+                                    palette().card
+                                },
                             );
                             response.widget_info(|| {
                                 WidgetInfo::labeled(WidgetType::Button, response.enabled(), title)
@@ -173,7 +167,7 @@ impl Desktop {
                                 p.rect_stroke(
                                     rect.shrink(1.),
                                     17.,
-                                    Stroke::new(2_f32, ACCENT),
+                                    Stroke::new(2_f32, palette().accent),
                                     StrokeKind::Inside,
                                 );
                             }
@@ -262,7 +256,7 @@ impl Desktop {
                                 Align2::LEFT_TOP,
                                 title,
                                 FontId::new(16., theme::heading(ui)),
-                                Color32::WHITE,
+                                palette().text,
                             );
                             let count: usize = work.seasons.values().map(Vec::len).sum();
                             let sub = if work.series {
@@ -284,7 +278,7 @@ impl Desktop {
                                 Align2::LEFT_TOP,
                                 sub,
                                 FontId::proportional(13.),
-                                DIM,
+                                palette().dim,
                             );
                             if response
                                 .on_hover_text(title)

@@ -103,7 +103,7 @@ impl Desktop {
             )
         }
         if !j.error.is_empty() {
-            ui.colored_label(Color32::LIGHT_RED, &j.error);
+            ui.colored_label(palette().error, &j.error);
         } else if j.rows.is_empty() {
             muted(ui, "Los lotes aparecerán aquí después de renombrar.")
         }
@@ -148,7 +148,9 @@ impl Desktop {
                                 }
                             }
                         });
-                        ui.add(Label::new(RichText::new(&b.pattern).color(DIM)).truncate());
+                        ui.add(
+                            Label::new(RichText::new(&b.pattern).color(palette().dim)).truncate(),
+                        );
                         CollapsingHeader::new("Ver cambios")
                             .id_salt(&b.batch_id)
                             .show(ui, |ui| {
@@ -156,8 +158,10 @@ impl Desktop {
                                     ui.add(Label::new(&op.from_path).truncate())
                                         .on_hover_text(&op.from_path);
                                     ui.add(
-                                        Label::new(RichText::new(&op.to_path).color(ACCENT))
-                                            .truncate(),
+                                        Label::new(
+                                            RichText::new(&op.to_path).color(palette().accent),
+                                        )
+                                        .truncate(),
                                     )
                                     .on_hover_text(&op.to_path);
                                     ui.separator();

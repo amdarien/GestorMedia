@@ -1,14 +1,19 @@
 use super::*;
 pub fn glass() -> Frame {
     Frame::new()
-        .fill(CARD)
-        .corner_radius(13)
-        .stroke(Stroke::new(1.0_f32, LINE))
-        .inner_margin(17)
+        .fill(palette().card.gamma_multiply(palette().opacity.max(0.3)))
+        .corner_radius(16)
+        .stroke(Stroke::new(1.0_f32, palette().line))
+        .inner_margin(if palette().compact { 12 } else { 16 })
 }
-pub fn background(ctx: &Context) {
-    ctx.layer_painter(LayerId::background())
-        .rect_filled(ctx.screen_rect(), 0., BG);
+pub fn background(ctx: &Context, translucent: bool) {
+    ctx.layer_painter(LayerId::background()).rect_filled(
+        ctx.screen_rect(),
+        0.,
+        palette()
+            .bg
+            .gamma_multiply(if translucent { 0.82 } else { 1. }),
+    );
 }
 pub fn heading(ui: &Ui) -> FontFamily {
     let name = FontFamily::Name("title".into());
@@ -26,13 +31,13 @@ pub fn work_row(ui: &mut Ui, w: &model::Work, meta: Option<&store::Meta>) -> boo
     if ui.is_rect_visible(r) {
         let p = ui.painter_at(r);
         if res.hovered() || res.has_focus() {
-            p.rect_filled(r, 8., LINE);
+            p.rect_filled(r, 8., palette().line);
         }
         let c = r.left_center() + vec2(20., 0.);
         let tint = if w.series {
             Color32::from_rgb(240, 182, 117)
         } else {
-            ACCENT
+            palette().accent
         };
         let b = Rect::from_center_size(c, vec2(24., 17.));
         p.rect_stroke(b, 4., Stroke::new(1.5_f32, tint), StrokeKind::Middle);
@@ -53,7 +58,7 @@ pub fn work_row(ui: &mut Ui, w: &model::Work, meta: Option<&store::Meta>) -> boo
             Align2::LEFT_TOP,
             title,
             FontId::new(15., heading(ui)),
-            Color32::WHITE,
+            palette().text,
         );
         let count = w.seasons.values().map(Vec::len).sum::<usize>();
         let subtitle = if w.series {
@@ -67,10 +72,14 @@ pub fn work_row(ui: &mut Ui, w: &model::Work, meta: Option<&store::Meta>) -> boo
             r.min + vec2(44., 29.),
             Align2::LEFT_TOP,
             subtitle,
-            FontId::proportional(13.),
-            DIM,
+            FontId::monospace(13.),
+            palette().dim,
         );
-        p.hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0_f32, LINE));
+        p.hline(
+            r.x_range(),
+            r.bottom() - 0.5,
+            Stroke::new(1.0_f32, palette().line),
+        );
     }
     res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, res.enabled(), title));
     res.on_hover_cursor(CursorIcon::PointingHand)
@@ -79,7 +88,7 @@ pub fn work_row(ui: &mut Ui, w: &model::Work, meta: Option<&store::Meta>) -> boo
 }
 pub fn transition(ctx: &Context, id: Id, on: bool, motion: bool) -> f32 {
     if motion {
-        ctx.animate_bool_with_time_and_easing(id, on, 0.14, |t| 1. - (1. - t).powi(3))
+        ctx.animate_bool_with_time_and_easing(id, on, 0.12, |t| 1. - (1. - t).powi(3))
     } else {
         if on {
             1.
@@ -90,7 +99,7 @@ pub fn transition(ctx: &Context, id: Id, on: bool, motion: bool) -> f32 {
 }
 pub fn drive_cards(ui: &mut Ui, drives: &[Drive], motion: bool) -> Option<PathBuf> {
     let mut selected = None;
-    let cols = ((ui.available_width() + 12.) / 288.).floor().clamp(1., 4.) as usize;
+    let cols = ((ui.available_width() + 12.) / 276.).floor().clamp(1., 6.) as usize;
     let cols = cols.min(drives.len().max(1));
     let width = ((ui.available_width() - 12. * (cols - 1) as f32) / cols as f32).floor();
     for group in drives.chunks(cols) {
@@ -119,28 +128,22 @@ pub fn drive_cards(ui: &mut Ui, drives: &[Drive], motion: bool) -> Option<PathBu
                     0.
                 };
                 let tint = if d.unavailable {
-                    DIM
-                } else if frac > 0.9 {
-                    Color32::from_rgb(255, 177, 114)
+                    palette().dim
+                } else if frac > 0.85 {
+                    palette().warning
                 } else if d.network {
-                    OK
+                    palette().ok
                 } else {
-                    ACCENT
+                    palette().accent
                 };
                 p.rect_filled(
                     rect,
                     13.,
-                    Color32::from_rgba_unmultiplied(
-                        35,
-                        41,
-                        48,
-                        (155. + 58. * hover
-                            - if res.is_pointer_button_down_on() {
-                                32.
-                            } else {
-                                0.
-                            }) as u8,
-                    ),
+                    if hover > 0.1 {
+                        palette().high
+                    } else {
+                        palette().card
+                    },
                 );
                 p.rect_stroke(
                     rect,
@@ -159,7 +162,7 @@ pub fn drive_cards(ui: &mut Ui, drives: &[Drive], motion: bool) -> Option<PathBu
                     p.rect_stroke(
                         rect.shrink(1.),
                         13.,
-                        Stroke::new(2_f32, ACCENT),
+                        Stroke::new(2_f32, palette().accent),
                         StrokeKind::Inside,
                     );
                 }
@@ -196,14 +199,14 @@ pub fn drive_cards(ui: &mut Ui, drives: &[Drive], motion: bool) -> Option<PathBu
                     Align2::LEFT_TOP,
                     label,
                     FontId::new(17., heading(ui)),
-                    Color32::WHITE,
+                    palette().text,
                 );
                 p.text(
                     rect.min + vec2(69., 39.),
                     Align2::LEFT_TOP,
                     &d.root,
-                    FontId::proportional(13.),
-                    DIM,
+                    FontId::monospace(13.),
+                    palette().dim,
                 );
                 p.text(
                     rect.right_top() + vec2(-21., 21.),
@@ -230,8 +233,8 @@ pub fn drive_cards(ui: &mut Ui, drives: &[Drive], motion: bool) -> Option<PathBu
                     } else {
                         format!("{} libres de {}", bytes(d.free), bytes(d.total))
                     },
-                    FontId::proportional(13.),
-                    DIM,
+                    FontId::monospace(13.),
+                    palette().dim,
                 );
                 if !d.unavailable
                     && res
@@ -249,6 +252,49 @@ pub fn drive_cards(ui: &mut Ui, drives: &[Drive], motion: bool) -> Option<PathBu
 }
 pub fn icon(p: &Painter, i: usize, c: Pos2, stroke: Stroke) {
     match i {
+        0 => {
+            p.rect_stroke(
+                Rect::from_center_size(c, vec2(18., 14.)),
+                3.,
+                stroke,
+                StrokeKind::Middle,
+            );
+            p.line_segment([c + vec2(-8., 1.), c + vec2(8., 1.)], stroke);
+            p.circle_filled(c + vec2(5., 4.), 1.1, stroke.color);
+        }
+        1 => {
+            for (x, y) in [(-5., -5.), (-5., 5.), (5., -5.), (5., 5.)] {
+                p.rect_stroke(
+                    Rect::from_center_size(c + vec2(x, y), vec2(7., 7.)),
+                    1.,
+                    stroke,
+                    StrokeKind::Middle,
+                );
+            }
+        }
+        2 => {
+            p.add(Shape::closed_line(
+                vec![
+                    c + vec2(-8., 8.),
+                    c + vec2(-7., 3.),
+                    c + vec2(5., -9.),
+                    c + vec2(9., -5.),
+                    c + vec2(-3., 7.),
+                ],
+                stroke,
+            ));
+            p.line_segment([c + vec2(1., 8.), c + vec2(9., 8.)], stroke);
+        }
+        3 => {
+            for x in [-3., 3.] {
+                p.rect_stroke(
+                    Rect::from_center_size(c + vec2(x, x), vec2(12., 12.)),
+                    2.,
+                    stroke,
+                    StrokeKind::Middle,
+                );
+            }
+        }
         4 => {
             p.line_segment([c + vec2(-2., 1.), c + vec2(7., -8.)], stroke);
             p.add(Shape::closed_line(
@@ -268,19 +314,6 @@ pub fn icon(p: &Painter, i: usize, c: Pos2, stroke: Stroke) {
                 p.line_segment([q - vec2(8., 0.), q + vec2(8., 0.)], stroke);
                 p.line_segment([q + vec2(8. * n, 0.), q + vec2(4. * n, -4. * n)], stroke);
             }
-        }
-        7 => {
-            p.add(Shape::line(
-                vec![
-                    c + vec2(-10., 1.),
-                    c + vec2(-5., 1.),
-                    c + vec2(-2., -8.),
-                    c + vec2(2., 8.),
-                    c + vec2(5., -1.),
-                    c + vec2(10., -1.),
-                ],
-                stroke,
-            ));
         }
         _ => {
             p.circle_stroke(c, 6.6, stroke);

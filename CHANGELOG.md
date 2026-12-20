@@ -1,5 +1,8 @@
 # Novedades de GestorMedia
 
+## 2.0.8 · Obsidian Desktop
+- Nuevos temas, densidad, escala, inspector, navegación lateral y búsqueda con Ctrl+K. Se conservan las optimizaciones sin una sección de rendimiento.
+
 ## 2.0.7 · Bibliotecas grandes
 - Actualización incremental al analizar carpetas y renombrar. La búsqueda reutiliza texto normalizado. La confirmación vuelve a comprobar los destinos una sola vez.
 

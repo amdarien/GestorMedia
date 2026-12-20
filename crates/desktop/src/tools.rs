@@ -82,7 +82,11 @@ impl Desktop {
     pub fn clean_ui(&mut self, ui: &mut Ui) {
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.heading("Buscar por extensión o nombre");
+            ui.heading("Metadatos y residuos");
+            muted(
+                ui,
+                "Filtra por extensión o nombre. Revisa las rutas antes de apartar archivos.",
+            );
             ui.horizontal_wrapped(|ui| {
                 ui.add(TextEdit::singleline(&mut self.tools.root).hint_text("Carpeta o disco"));
                 if ui.button("Elegir carpeta").clicked() {
@@ -265,10 +269,22 @@ impl Desktop {
     pub fn transfer_ui(&mut self, ui: &mut Ui) {
         card().show(ui,|ui|{
  ui.set_width(ui.available_width());
- ui.heading("Destino de los vídeos");
+ ui.heading("Origen y destino");
  muted(ui,"Se mantienen las subcarpetas relativas. Los subtítulos y otros anexos se quedan en origen.");
  if self.scan.is_some(){
- let files=&self.scan.as_ref().unwrap().files;
+ let scan=self.scan.as_ref().unwrap();
+ let files=&scan.files;
+ let pair=[("Origen",scan.directory.as_str()),("Destino",self.tools.dest.as_str())];
+ ui.columns(2,|uis|{for (col,(name,path)) in uis.iter_mut().zip(pair){
+ col.strong(name);
+ col.add(Label::new(RichText::new(if path.is_empty(){"Sin elegir"}else{path}).monospace()).truncate()).on_hover_text(path);
+ if let Some(d)=self.drives.iter().find(|d|!d.unavailable&&d.total>0&&path.to_lowercase().starts_with(&d.root.to_lowercase())){
+ let used=1.-d.free as f32/d.total as f32;
+ col.add(ProgressBar::new(used).desired_height(6.).fill(if used>0.85{palette().warning}else{palette().accent}));
+ muted(col,format!("{} libres de {}",bytes(d.free),bytes(d.total)));
+ }
+ }});
+
  let total=files.iter().zip(&self.selected).filter(|(_,on)|**on).fold(0u64,|sum,(f,_)|sum.saturating_add(f.size_bytes));
  muted(ui,format!("{} de {} vídeos   ·   {}",self.selected.iter().filter(|x|**x).count(),files.len(),bytes(total)));
  ui.horizontal_wrapped(|ui|{
@@ -423,7 +439,7 @@ impl Desktop {
                     let rows: Vec<_> = self.tools.rows.iter().filter(|r| r.selected).collect();
                     ui.label(format!("{} elementos seleccionados", rows.len()));
                     if *action == "purge" {
-                        ui.colored_label(Color32::LIGHT_RED, "Esta acción no se puede deshacer.");
+                        ui.colored_label(palette().error, "Esta acción no se puede deshacer.");
                     }
                     ScrollArea::vertical().max_height(198.).show(ui, |ui| {
                         for r in rows {

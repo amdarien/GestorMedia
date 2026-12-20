@@ -662,10 +662,14 @@ impl Desktop {
             self.batch.divert = None;
         }
         if go {
+            let Some(mut permit) = self.permit(1) else {
+                return;
+            };
             self.mutating = true;
             self.start("Moviendo a Error", move |_, _| {
                 let mut db = Store::for_command(&data()).map_err(|e| e.to_string())?;
                 let dest = db.to_error(&item).map_err(|e| e.to_string())?;
+                permit.completed(1);
                 let update = store::db(&data())
                     .and_then(|mut db| store::moved(&mut db, &[(item.source_path, dest)]));
                 let msg = if update.is_ok() {

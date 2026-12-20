@@ -23,6 +23,7 @@ use gestormedia_core::{
     transfer::{self, Item, Job},
 };
 pub struct Row {
+    weight: usize,
     path: String,
     key: String,
     stamp: String,
@@ -164,6 +165,7 @@ fn bins(msg: String) -> Result<Event, String> {
         .into_iter()
         .map(|b| Row {
             path: b.path,
+            weight: b.files.unwrap_or(1).max(1),
             key: b.id,
             stamp: String::new(),
             selected: false,
@@ -182,6 +184,7 @@ impl Desktop {
         self.tools.rows = (1..=5)
             .map(|n| Row {
                 path: format!(r"D:\Series\Horizonte\Horizonte S01E{n:02}.nfo"),
+                weight: 1,
                 key: String::new(),
                 stamp: String::new(),
                 selected: n <= 2,
@@ -334,6 +337,7 @@ impl Desktop {
                                         for r in report.rows {
                                             if seen.insert(r.path.to_lowercase()) {
                                                 rows.push(Row {
+                                                    weight: r.files.unwrap_or(1).max(1),
                                                     key: r.path.clone(),
                                                     path: r.path,
                                                     stamp: r.stamp,
@@ -468,6 +472,10 @@ impl Desktop {
                 .filter(|r| r.selected)
                 .map(|r| (r.key.clone(), r.stamp.clone()))
                 .collect();
+            let weights = self.tools.weights();
+            let Some(mut permit) = self.permit(weights.values().sum()) else {
+                return;
+            };
             self.tools.report.clear();
             self.mutating = true;
             self.start("Eliminando archivos", move |tx, _| {
@@ -475,6 +483,13 @@ impl Desktop {
                     let _ = tx.send(Event::Progress(done, items.len()));
                 })
                 .map_err(|e| e.to_string())?;
+                permit.completed(
+                    weights.values().sum::<usize>()
+                        - failed
+                            .iter()
+                            .filter_map(|(k, _)| weights.get(k))
+                            .sum::<usize>(),
+                );
                 Ok(Event::Tool(Output::Deleted(items.len(), failed)))
             });
         }
@@ -694,8 +709,25 @@ impl Desktop {
             return;
         }
         if go && !self.smoke {
+            let pending = self.tools.confirm.take().unwrap();
+            let weights = if matches!(pending, Pending::Clean(_)) {
+                self.tools.weights()
+            } else {
+                Default::default()
+            };
+            let cost = match &pending {
+                Pending::Move(j, action) if *action != "undo" && !j.reverse => {
+                    j.items.len().saturating_sub(j.done)
+                }
+                Pending::Clean(action) if *action != "restore" => weights.values().sum(),
+                Pending::Export(pair) => 1 + pair.1.moves.len(),
+                _ => 0,
+            };
+            let Some(mut permit) = self.permit(cost) else {
+                return;
+            };
             self.mutating = true;
-            match self.tools.confirm.take().unwrap() {
+            match pending {
                 Pending::Export(pair) => {
                     let (req, plan) = *pair;
                     self.start("Guardando ficha", move |_, _| {
@@ -707,6 +739,7 @@ impl Desktop {
                             art::encoded(&req.artwork_url),
                         )
                         .map_err(|e| e.to_string())?;
+                        permit.completed(cost);
                         let paths: Vec<_> = result
                             .moves
                             .iter()
@@ -731,8 +764,14 @@ impl Desktop {
                     self.tools.rows.clear();
                     self.start("Actualizando cuarentena", move |_, _| {
                         let n = items.len();
-                        let errors =
-                            inventory::clean(&data(), items, action).map_err(|e| e.to_string())?;
+                        let errors = inventory::clean_tracked(
+                            &data(),
+                            items,
+                            action,
+                            &|_, _| Err("Papelera no disponible".into()),
+                            &mut |k| permit.add(weights[k]),
+                        )
+                        .map_err(|e| e.to_string())?;
                         bins(format!(
                             "Completados   {} de {n}   {}",
                             n - errors.len(),
@@ -756,12 +795,18 @@ impl Desktop {
                                 (a.display().to_string(), b.display().to_string())
                             })
                             .collect();
-                        transfer::run(&data(), j.items, j.id, action.to_string(), &|| {
-                            !stop.load(Ordering::Relaxed)
-                        })
+                        transfer::run_tracked(
+                            &data(),
+                            j.items,
+                            j.id,
+                            action.to_string(),
+                            &|| !stop.load(Ordering::Relaxed),
+                            &mut |n| permit.completed(n),
+                        )
                         .map_err(|e| {
                             format!("{e} Consulta los traslados anteriores para reanudar.")
                         })?;
+                        permit.completed(cost);
                         Ok(Self::after_move(paths.len(), &paths))
                     })
                 }
@@ -862,4 +907,14 @@ fn permanent_only_deletes_unchanged_selection() {
     }
     assert!(inventory::bins(&data).unwrap().is_empty());
     fs::remove_dir_all(root).unwrap();
+}
+
+impl Tools {
+    fn weights(&self) -> std::collections::HashMap<String, usize> {
+        self.rows
+            .iter()
+            .filter(|r| r.selected)
+            .map(|r| (r.key.clone(), r.weight))
+            .collect()
+    }
 }

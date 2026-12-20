@@ -37,7 +37,9 @@ pub fn inside(p: &Path) -> bool {
 }
 // Also protect inactive portable copies, including installations from 1.8.0.
 pub fn installation(path: &Path) -> bool {
-    (path.join("GestorMedia.exe").is_file() || path.join("gestormedia-app.exe").is_file())
+    (path.join("GestorMedia.exe").is_file()
+        || path.join("gestormedia-app.exe").is_file()
+        || path.join("GestorMedia-Prueba.exe").is_file())
         && (path.join("Datos").is_dir()
             || path.join("Biblioteca").is_dir()
             || path.join("uninstall.exe").is_file())

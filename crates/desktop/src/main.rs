@@ -4,6 +4,8 @@ mod art;
 mod batch;
 mod browser;
 mod journal;
+mod license;
+mod license_format;
 mod metadata;
 mod model;
 mod rename_view;
@@ -133,6 +135,8 @@ struct Desktop {
     prefs: store::Settings,
     edit: store::Meta,
     config: settings::Config,
+    license: license::Panel,
+    limit_notice: String,
     updater: updates::Updates,
     tools: tools::Tools,
     search: String,
@@ -337,6 +341,7 @@ impl Desktop {
                 _ => Event::Error("La tarea se interrumpió. Vuelve a analizar la carpeta.".into()),
             };
             self.rx = None;
+            self.license.invalidate();
             self.mutating = false;
             let ms = self.elapsed.take().unwrap().elapsed().as_millis();
             match event {
@@ -369,7 +374,7 @@ impl Desktop {
                     if let Some(message) = notice {
                         self.status = message;
                     }
-                    if self.prefs.updates {
+                    if self.prefs.updates && !cfg!(feature = "trial") {
                         self.updater.check()
                     }
                 }
@@ -498,6 +503,14 @@ impl Desktop {
         }
     }
     fn change(&mut self, undo: bool) {
+        let count = if undo {
+            0
+        } else {
+            self.preview.as_ref().map_or(0, |(_, p)| p.ready_count) + self.batch.notes.len()
+        };
+        let Some(mut permit) = self.permit(count) else {
+            return;
+        };
         self.batch.changing = Some(undo);
         self.batch.error.clear();
         let prepared = self.preview.take();
@@ -531,6 +544,7 @@ impl Desktop {
                     let (result, count) = db
                         .apply_with_notes(&req, &preview, &notes)
                         .map_err(|e| e.to_string())?;
+                    permit.completed(result.renamed_count + count);
                     created = count;
                     (
                         result.renamed_count,
@@ -981,6 +995,20 @@ impl eframe::App for Desktop {
         self.apply_appearance(ctx, _frame);
         theme::background(ctx, self.backdrop);
         self.poll(ctx);
+        self.license.refresh(self.smoke);
+        if !self.limit_notice.is_empty() {
+            let mut close = false;
+            let modal = Modal::new(Id::new("limit")).show(ctx, |ui| {
+                ui.set_max_width(350.);
+                ui.heading("Límite diario");
+                ui.label(&self.limit_notice);
+                muted(ui, "No se inició el lote. El cupo se renueva a medianoche.");
+                close = primary(ui, "Entendido");
+            });
+            if close || modal.should_close() {
+                self.limit_notice.clear()
+            }
+        }
         if let Some(path) = ctx.data_mut(|d| d.remove_temp::<String>(Id::new("rename_folder"))) {
             self.path = path;
             self.tab = 2;

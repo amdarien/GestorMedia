@@ -17,7 +17,9 @@ pub fn tmdb_token(action: String, token: Option<String>) -> Result<String, Strin
         CredFree(ptr.cast());
         true
     };
-    let target = if present(native) || !present(legacy) {
+    let target = if cfg!(feature = "trial") {
+        w!("GestorMedia/Prueba/TMDB/v1")
+    } else if present(native) || !present(legacy) {
         native
     } else {
         legacy

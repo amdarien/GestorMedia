@@ -611,6 +611,15 @@ pub fn clean_with(
     action: &str,
     recycle: &dyn Fn(&Path, &str) -> Result<()>,
 ) -> Result<Vec<String>> {
+    clean_tracked(dir, items, action, recycle, &mut |_| {})
+}
+pub fn clean_tracked(
+    dir: &Path,
+    items: Vec<(String, String)>,
+    action: &str,
+    recycle: &dyn Fn(&Path, &str) -> Result<()>,
+    completed: &mut dyn FnMut(&str),
+) -> Result<Vec<String>> {
     let conn = db(dir)?;
     let _lock = changes_lock(dir)?;
     let mut errors = vec![];
@@ -680,6 +689,9 @@ pub fn clean_with(
             Ok(())
         };
         let result = work();
+        if result.is_ok() {
+            completed(&key);
+        }
         log_event(&conn, &display, action, &result)?;
         if let Err(e) = result {
             errors.push(format!("{display} · {e}"))

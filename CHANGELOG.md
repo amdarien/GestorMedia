@@ -1,5 +1,9 @@
 # Novedades de GestorMedia
 
+## 2.2.1 · Prueba de licencias
+- Copia el código del equipo en Apariencia y ajustes y abre el archivo .gmlic para activar el uso ilimitado sin conexión.
+- El plan gratuito admite 50 cambios diarios. Los lotes que superen el saldo se detienen antes de empezar. Buscar, previsualizar, deshacer y restaurar siguen disponibles.
+
 ## 2.2.0 · Limpieza y organización de series
 - En Limpieza, marca los resultados y mantén pulsado «Eliminar permanentemente» durante dos segundos. Suelta antes de que se llene el botón para cancelar. El borrado omite la papelera y la cuarentena.
 - Se comprueba cada elemento antes de eliminarlo. Los elementos que cambiaron desde la búsqueda permanecen en la lista.

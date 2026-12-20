@@ -333,6 +333,16 @@ pub fn run(
     action: String,
     active: &dyn Fn() -> bool,
 ) -> Result<()> {
+    run_tracked(dir, items, id, action, active, &mut |_| {})
+}
+pub fn run_tracked(
+    dir: &Path,
+    items: Vec<Item>,
+    id: String,
+    action: String,
+    active: &dyn Fn() -> bool,
+    completed: &mut dyn FnMut(usize),
+) -> Result<()> {
     let _lock = changes_lock(dir)?;
     let c = db(dir)?;
     let mut job = if action == "start" {
@@ -362,7 +372,10 @@ pub fn run(
         j
     };
     record(&c, &job)?;
-    perform(&c, &mut job, active, false)
+    let start = job.done;
+    let result = perform(&c, &mut job, active, false);
+    completed(job.done.saturating_sub(start));
+    result
 }
 
 #[test]

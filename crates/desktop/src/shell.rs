@@ -773,10 +773,14 @@ impl Desktop {
                                     .font(FontId::new(19., theme::heading(ui))),
                             );
                             ui.label(
-                                RichText::new(concat!("v", env!("CARGO_PKG_VERSION"), " Desktop"))
-                                    .monospace()
-                                    .size(12.)
-                                    .color(p.accent),
+                                RichText::new(format!(
+                                    "{} · {}",
+                                    env!("CARGO_PKG_VERSION"),
+                                    self.license.label()
+                                ))
+                                .monospace()
+                                .size(12.)
+                                .color(p.accent),
                             );
                         });
                     }

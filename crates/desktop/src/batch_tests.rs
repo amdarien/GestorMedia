@@ -775,3 +775,32 @@ fn picker_detects_seasons_and_lists_other_folders() {
     assert_eq!(p.items[0].target_name, "Serie S01E01.mpg");
     assert_eq!(p.items[2].target_name, "Serie S02E01.mpg");
 }
+
+#[test]
+fn free_limit_keeps_preview_and_all_51_files() {
+    let sample = Sample::new();
+    for n in 1..=51 {
+        sample.add(&format!("Biblia 1x{n:02}.mp4"))
+    }
+    let mut req = sample.req();
+    let preview = build_preview(&req);
+    assert_eq!(preview.ready_count, 51);
+    let mut app = Desktop {
+        preview: Some((Box::new(req.clone()), preview)),
+        ..Default::default()
+    };
+    app.change(false);
+    assert!(app.rx.is_none() && app.preview.is_some());
+    assert!(app.limit_notice.contains("51"));
+    for n in 1..=51 {
+        assert!(sample.dir.join(format!("Biblia 1x{n:02}.mp4")).exists())
+    }
+    req.items[0].enabled = false;
+    let preview = build_preview(&req);
+    let mut permit = license::reserve(preview.ready_count).unwrap();
+    let mut db = sample.db();
+    let result = db.apply_checked(&req, Some(&preview)).unwrap();
+    permit.completed(result.renamed_count);
+    assert_eq!(result.renamed_count, 50);
+    assert_eq!(db.undo(&result.batch.batch_id).unwrap(), 50);
+}

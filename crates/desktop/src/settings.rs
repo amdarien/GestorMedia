@@ -178,9 +178,14 @@ impl Desktop {
             return;
         }
         ui.spacing_mut().item_spacing.y = 14.;
+        self.license.show(ui, self.smoke);
         self.appearance_panel(ui);
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
+            if cfg!(feature = "trial") {
+                ui.label("Versión de prueba independiente. Actualizaciones desactivadas.");
+                return;
+            }
             self.updater.panel(ui);
             let mut next = self.prefs.clone();
             if theme::switch(ui, &mut next.updates, "Comprobar al abrir GestorMedia").changed() {
@@ -289,8 +294,14 @@ impl Desktop {
             if self.edit.source.is_empty() {
                 self.edit.source = "Manual".into()
             }
+            let Some(mut permit) = self.permit(1) else {
+                return;
+            };
             match store::db(&data()).and_then(|db| store::record(&db, &key, &self.edit)) {
                 Ok(()) => {
+                    permit.completed(1);
+                    drop(permit);
+                    self.license.invalidate();
                     self.library_data.info.insert(key, self.edit.clone());
                     self.library_data.reindex();
                     self.status = "Ficha guardada".into();
@@ -336,6 +347,9 @@ impl Desktop {
                         tasks.push((id, w.series, m))
                     }
                 }
+                let Some(mut permit) = self.permit(tasks.len()) else {
+                    return;
+                };
                 self.start("Actualizando metadatos", move |tx, stop| {
                     let token = metadata::tmdb_token("load".into(), None).unwrap_or_default();
                     let db = store::db(&data()).map_err(|e| e.to_string())?;
@@ -349,6 +363,7 @@ impl Desktop {
                         if let Ok(info) = metadata::lookup(&m, series, &token) {
                             store::record(&db, &id, &info).map_err(|e| e.to_string())?;
                             ok += 1;
+                            permit.completed(ok);
                         }
                         if n > 1 {
                             std::thread::sleep(Duration::from_millis(550))

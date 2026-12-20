@@ -1,8 +1,16 @@
 # GestorMedia
 
-Aplicación de escritorio para Windows que organiza películas, series y novelas almacenadas en discos locales. La versión 2.1.0 para Windows x64 usa Rust, egui y SQLite. [Descargar el instalador](https://fluxair.pages.dev/GestorMedia-2.1.0-Instalador.exe).
+Aplicación de escritorio para Windows que organiza películas, series y novelas almacenadas en discos locales. La versión 2.2.0 para Windows x64 usa Rust, egui y SQLite. [Descargar el instalador](https://fluxair.pages.dev/GestorMedia-2.2.0-Instalador.exe).
 
 Consulta las [novedades](CHANGELOG.md) o [las versiones anteriores](https://github.com/amdarien/GestorMedia/releases).
+
+## Prueba independiente de licencias 2.2.1
+
+Compila con `cargo build --manifest-path crates/desktop/Cargo.toml --release --locked --features trial` y coloca el ejecutable en una carpeta propia. La prueba guarda su catálogo junto al ejecutable y mantiene su licencia y sus credenciales separadas de la instalación estable.
+
+En **Apariencia y ajustes → Licencia**, copia el código del equipo. El vendedor entrega un archivo firmado `.gmlic` permanente o válido hasta el final del día indicado. Abre el archivo con **Activar licencia**. La verificación se realiza localmente. El código se deriva del UUID del firmware o, si falta, del identificador de Windows. Si cambia el identificador, solicita una nueva emisión.
+
+El plan gratis se renueva a medianoche local por perfil de Windows. Cada archivo renombrado, trasladado, apartado o eliminado y cada aviso TXT creado consume un cambio. Se cuentan los anexos y las miniaturas de las carpetas de limpieza. Guardar o exportar una ficha consume un cambio, además de los archivos que se trasladen. Los archivos auxiliares de una ficha forman parte de esa exportación. Buscar, previsualizar, deshacer y restaurar no consume cupo. La activación no requiere conexión ni envía identificadores a ningún servidor.
 
 ## Renombrar una serie
 

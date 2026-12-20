@@ -917,9 +917,10 @@ dependencies = [
 
 [[package]]
 name = "gestormedia-desktop"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "base64",
+ "ed25519-dalek",
  "eframe",
  "fluxair-update",
  "gestormedia-core",
@@ -930,6 +931,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tauri-winres",
  "ureq",
  "url",

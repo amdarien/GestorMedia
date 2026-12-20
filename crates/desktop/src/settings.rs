@@ -1,7 +1,7 @@
 use super::*;
 #[derive(Default)]
 pub struct Config {
-    profile: String,
+    pub profile: String,
     exclusion: String,
     token: String,
     loaded: bool,
@@ -31,109 +31,96 @@ impl Desktop {
         self.batch.recover = false;
         self.config.profile = name;
     }
-    pub fn profiles(&mut self, ui: &mut Ui) {
-        if self.preview.is_some() {
-            return;
-        }
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Novela / Serie").clicked() {
-                self.pattern = "{nombre} S{temp:02}E{cap:02}.{ext}".into();
-                self.prefix.clear();
-                self.suffix.clear();
-                self.first = 1;
-                self.seq = false
+    pub fn profiles(&mut self, ui: &mut Ui) -> bool {
+        let mut remove = None;
+        let mut use_saved = None;
+        ui.menu_button("Mis perfiles", |ui| {
+            if self.prefs.profiles.is_empty() {
+                muted(ui, "Guarda tus reglas con un nombre.")
             }
-            let mut remove = None;
-            let mut use_saved = None;
-            ui.menu_button("Mis perfiles", |ui| {
-                if self.prefs.profiles.is_empty() {
-                    muted(ui, "Guarda tus reglas con un nombre.")
-                }
-                for (name, p) in &self.prefs.profiles {
-                    ui.horizontal(|ui| {
-                        if ui.button(name).clicked() {
-                            use_saved = Some((name.clone(), p.clone(), false));
-                            ui.close_menu()
-                        }
-                        if !p.directory.is_empty()
-                            && ui
-                                .small_button("Abrir carpeta")
-                                .on_hover_text(&p.directory)
-                                .clicked()
-                        {
-                            use_saved = Some((name.clone(), p.clone(), true));
-                            ui.close_menu();
-                        }
-                        if ui
-                            .small_button("×")
-                            .on_hover_text("Quitar perfil")
+            for (name, p) in &self.prefs.profiles {
+                ui.horizontal(|ui| {
+                    if ui.button(name).clicked() {
+                        use_saved = Some((name.clone(), p.clone(), false));
+                        ui.close_menu()
+                    }
+                    if !p.directory.is_empty()
+                        && ui
+                            .small_button("Abrir carpeta")
+                            .on_hover_text(&p.directory)
                             .clicked()
-                        {
-                            remove = Some(name.clone());
-                            ui.close_menu()
-                        }
-                    });
-                }
-            });
-            if let Some((name, p, open)) = use_saved {
-                self.use_profile(name, &p);
-                if open {
-                    self.path = p.directory;
-                    self.recursive = false;
-                    self.scan();
-                    return;
-                }
-            }
-            if let Some(k) = remove {
-                let mut next = self.prefs.clone();
-                next.profiles.remove(&k);
-                self.persist(next)
-            }
-            ui.menu_button("Guardar perfil…", |ui| {
-                ui.add(
-                    TextEdit::singleline(&mut self.config.profile)
-                        .hint_text("Nombre del perfil")
-                        .desired_width(145.),
-                );
-                let name = self.config.profile.trim().to_owned();
-                let label = if self.prefs.profiles.contains_key(&name) {
-                    "Actualizar perfil"
-                } else {
-                    "Guardar perfil"
-                };
-                if ui
-                    .add_enabled(
-                        !name.is_empty() && !self.pattern.trim().is_empty(),
-                        Button::new(label),
-                    )
-                    .clicked()
-                {
-                    let mut next = self.prefs.clone();
-                    next.profiles.insert(
-                        name,
-                        store::Profile {
-                            directory: self
-                                .scan
-                                .as_ref()
-                                .map(|s| s.directory.clone())
-                                .unwrap_or_default(),
-                            nfo: Some(self.batch.nfo),
-                            prefix: self.prefix.clone(),
-                            suffix: self.suffix.clone(),
-                            pattern: self.pattern.clone(),
-                            seq: self.seq,
-                            first: self.first,
-                            subtitles: self.subtitles,
-                        },
-                    );
-                    self.persist(next);
-                    ui.close_menu()
-                }
-            });
-            if ui.selectable_label(self.builder, "Editar patrón").clicked() {
-                self.builder = !self.builder;
+                    {
+                        use_saved = Some((name.clone(), p.clone(), true));
+                        ui.close_menu();
+                    }
+                    if ui
+                        .small_button("×")
+                        .on_hover_text("Quitar perfil")
+                        .clicked()
+                    {
+                        remove = Some(name.clone());
+                        ui.close_menu()
+                    }
+                });
             }
         });
+        let changed = use_saved.is_some();
+        if let Some((name, p, open)) = use_saved {
+            self.use_profile(name, &p);
+            if open {
+                self.path = p.directory;
+                self.recursive = false;
+                self.scan();
+                return true;
+            }
+        }
+        if let Some(k) = remove {
+            let mut next = self.prefs.clone();
+            next.profiles.remove(&k);
+            self.persist(next)
+        }
+        ui.menu_button("Guardar perfil…", |ui| {
+            ui.add(
+                TextEdit::singleline(&mut self.config.profile)
+                    .hint_text("Nombre del perfil")
+                    .desired_width(145.),
+            );
+            let name = self.config.profile.trim().to_owned();
+            let label = if self.prefs.profiles.contains_key(&name) {
+                "Actualizar perfil"
+            } else {
+                "Guardar perfil"
+            };
+            if ui
+                .add_enabled(
+                    !name.is_empty() && !self.pattern.trim().is_empty(),
+                    Button::new(label),
+                )
+                .clicked()
+            {
+                let mut next = self.prefs.clone();
+                next.profiles.insert(
+                    name,
+                    store::Profile {
+                        directory: self
+                            .scan
+                            .as_ref()
+                            .map(|s| s.directory.clone())
+                            .unwrap_or_default(),
+                        nfo: Some(self.batch.nfo),
+                        prefix: self.prefix.clone(),
+                        suffix: self.suffix.clone(),
+                        pattern: self.pattern.clone(),
+                        seq: self.seq,
+                        first: self.first,
+                        subtitles: self.subtitles,
+                    },
+                );
+                self.persist(next);
+                ui.close_menu()
+            }
+        });
+        changed
     }
     pub fn settings_ui(&mut self, ui: &mut Ui) {
         if self.news {

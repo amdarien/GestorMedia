@@ -39,7 +39,7 @@ pub struct TemplateContext<'a> {
 
 fn token_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\{([a-zA-Z_]+)(?::0?(\d+))?\}").unwrap())
+    RE.get_or_init(|| Regex::new(r"\{([a-zA-Z_ñÑ]+)(?::0?(\d+))?\}").unwrap())
 }
 
 pub fn template_presets() -> Vec<TemplatePreset> {
@@ -49,6 +49,14 @@ pub fn template_presets() -> Vec<TemplatePreset> {
         pattern: "{temp}-{cap}-{nombre}.{ext}".to_string(),
         example: "01-01-Sol y Sombra.mpg".to_string(),
     }]
+}
+
+fn source_tag(stem:&str, year:bool)->String {
+    static YEAR:OnceLock<Regex>=OnceLock::new();
+    static QUALITY:OnceLock<Regex>=OnceLock::new();
+    let re=if year{YEAR.get_or_init(||Regex::new(r"(?:^|[^0-9])((?:19|20)[0-9]{2})(?:$|[^0-9])").unwrap())}
+    else{QUALITY.get_or_init(||Regex::new(r"(?i)(?:^|[^a-z0-9])(2160p|1080[pi]|720p|576p|480p|4k|uhd|hdtv|blu-?ray|web-?dl)(?:$|[^a-z0-9])").unwrap())};
+    re.captures_iter(stem).last().map(|m|m[1].to_owned()).unwrap_or_default()
 }
 
 pub fn render_template(pattern: &str, ctx: &TemplateContext<'_>) -> String {
@@ -82,6 +90,8 @@ pub fn render_template(pattern: &str, ctx: &TemplateContext<'_>) -> String {
                 }
                 "num" | "n" | "index" => format_number(ctx.index, width),
                 "nombre" | "name" => formatted_name.clone(),
+                "año" | "year"=>source_tag(ctx.original_stem,true),
+                "calidad" | "quality"=>source_tag(ctx.original_stem,false),
                 "orig" | "original" => ctx.original_stem.to_string(),
                 "ext" => ctx.extension.to_string(),
                 _ => caps.get(0).map(|m| m.as_str()).unwrap_or("").to_string(),
@@ -89,6 +99,7 @@ pub fn render_template(pattern: &str, ctx: &TemplateContext<'_>) -> String {
         })
         .to_string();
 
+    if pattern.contains("({año})") && source_tag(ctx.original_stem,true).is_empty(){rendered=rendered.replace(" ()","");}
     if !ctx.find_text.is_empty() {
         rendered = rendered.replace(ctx.find_text, ctx.replace_text);
     }
@@ -162,4 +173,10 @@ mod tests {
         let out = render_template("T{temp:02}-C{cap:02}-{nombre}.{ext}", &ctx);
         assert_eq!(out, "T02-C12-Mi Novela.mp4");
     }
+}
+#[test]
+fn year_and_quality_from_source(){
+ assert_eq!(source_tag("211 [2018].1080p",true),"2018");
+ assert_eq!(source_tag("211 [2018].1080p",false),"1080p");
+ assert_eq!(source_tag("S01E03",true),"");
 }

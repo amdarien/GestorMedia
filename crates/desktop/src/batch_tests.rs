@@ -260,3 +260,75 @@ fn recovery_cannot_replace_two_old_notes_with_one() {
     assert!(s.db().apply_checked(&r, Some(&p)).is_err());
     assert!(!s.dir.join("The Bible S01E04.nfo").exists());
 }
+fn live_app(sample: &Sample) -> Desktop {
+    let scan = scan_directory(&ScanOptions {
+        directory: sample.dir.display().to_string(),
+        recursive: false,
+        extensions: default_video_extensions(),
+    })
+    .unwrap();
+    let n = scan.files.len();
+    let mut app = Desktop {
+        tab: 2,
+        title: "The Bible".into(),
+        season: 1,
+        pattern: "{nombre} S{temp:02}E{cap:02}.{ext}".into(),
+        scan: Some(scan),
+        selected: vec![true; n],
+        corrections: vec![String::new(); n],
+        ..Default::default()
+    };
+    app.batch.reset(n);
+    app
+}
+fn wait_preview(app: &mut Desktop, ctx: &Context) {
+    for _ in 0..500 {
+        app.preview_tick(ctx, false);
+        if app.preview.is_some() || !app.batch.error.is_empty() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("No se actualizó la vista previa");
+}
+#[test]
+fn live_preview_rejects_stale_results_and_updates_notes() {
+    let s = Sample::new();
+    s.add("Viejo 1x02.mp4");
+    s.add("Viejo 1x02.nfo");
+    let mut app = live_app(&s);
+    let ctx = Context::default();
+    app.preview_tick(&ctx, false);
+    app.title = "Nuevo".into();
+    app.preview_tick(&ctx, true);
+    app.corrections[0] = "5".into();
+    app.preview_tick(&ctx, true);
+    assert!(app.preview.is_none());
+    wait_preview(&mut app, &ctx);
+    let (_, p) = app.preview.as_ref().unwrap();
+    assert_eq!(p.items[0].target_name, "Nuevo S01E05.mp4");
+    assert_eq!(p.items[1].target_name, "Nuevo S01E05.nfo");
+    app.selected[0] = false;
+    app.preview_tick(&ctx, true);
+    wait_preview(&mut app, &ctx);
+    assert!(!app.preview.as_ref().unwrap().1.can_apply);
+    assert!(s.dir.join("Viejo 1x02.nfo").exists());
+}
+#[test]
+fn live_movie_pattern_and_invalid_input() {
+    let s = Sample::new();
+    s.add("211 [2018] 1080p.mpg");
+    let mut app = live_app(&s);
+    let ctx = Context::default();
+    app.title = "211".into();
+    app.pattern = "{nombre} ({año}) {calidad}.{ext}".into();
+    wait_preview(&mut app, &ctx);
+    assert_eq!(
+        app.preview.as_ref().unwrap().1.items[0].target_name,
+        "211 (2018) 1080p.mpg"
+    );
+    app.pattern.clear();
+    app.preview_tick(&ctx, true);
+    wait_preview(&mut app, &ctx);
+    assert!(app.preview.is_none() && !app.batch.error.is_empty());
+}

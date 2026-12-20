@@ -6,9 +6,9 @@ Consulta las [novedades](CHANGELOG.md) o [las versiones anteriores](https://gith
 
 ## Renombrar una serie
 
-Elige la carpeta de capítulos en **Renombrar**. También puedes hacer clic derecho sobre una carpeta de **Mis discos** para abrirla con un perfil guardado. Comprueba el título, la temporada y la numeración. Los NFO con el mismo nombre base se incluyen por defecto. Puedes activar **Subtítulos** para conservar los sufijos de idioma.
+Elige la carpeta de capítulos en **Renombrar**. También puedes hacer clic derecho sobre una carpeta de **Mis discos** para abrirla con un perfil guardado. Comprueba el título, la temporada y la numeración. Los NFO con el mismo nombre base se incluyen por defecto. En **Opciones** puedes activar **Subtítulos** para conservar los sufijos de idioma.
 
-Si ya cambiaste los nombres de los vídeos, activa **Recuperar NFO por temporada y capítulo**. Revisa cada pareja en **Vista previa** antes de aplicar. La recuperación por número suelto requiere una única temporada detectada. Los NFO sin asociación y las fichas generales como `tvshow.nfo` permanecen en su sitio. Si hay conflictos, selecciona **Solo conflictos** y **Revisar y corregir**. Cuando termine, podrás deshacer el lote, elegir otra carpeta o volver al inicio.
+Si ya cambiaste los nombres de los vídeos, abre **Opciones** y activa **Recuperar NFO por temporada y capítulo**. Revisa cada pareja en **Vista previa** antes de aplicar. La recuperación por número suelto requiere una única temporada detectada. Los NFO sin asociación y las fichas generales como `tvshow.nfo` permanecen en su sitio. Si hay conflictos, pulsa **Revisar** y luego la fila que quieres corregir. La vista previa se actualiza automáticamente al editar la plantilla, el título o la numeración. Cuando termine, podrás deshacer el lote, elegir otra carpeta o volver al inicio.
 
 ## Compilar la aplicación nativa
 

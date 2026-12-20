@@ -1,5 +1,11 @@
 # Novedades de GestorMedia
 
+## 2.1.1 · Renombrar con vista previa en vivo
+- Plantilla, nombre base, temporada, perfiles y parámetros rápidos en una sola pantalla.
+- Compara los nombres mientras escribes y pulsa cualquier fila para corregir el episodio o excluirlo.
+- La barra superior permite pegar la ruta de una carpeta, abrir el selector y consultar el historial.
+- Las plantillas admiten año y calidad a partir del nombre de origen. NFO, subtítulos y numeración se configuran en Opciones.
+
 ## 2.1.0 · Renombrado y biblioteca local
 - Los NFO acompañan al vídeo por defecto. Recuperación opcional para episodios ya renombrados, con aviso de fichas sin asociar.
 - Revisión de conflictos, corrección por archivo y confirmación del lote con acceso a otra carpeta, Deshacer e Inicio.

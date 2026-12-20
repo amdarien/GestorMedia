@@ -1,0 +1,977 @@
+use super::*;
+use renamer::PreviewStatus::*;
+const SERIES: &str = "{nombre} S{temp:02}E{cap:02}.{ext}";
+const MOVIE: &str = "{nombre} ({año}).{ext}";
+#[derive(Default)]
+pub struct Live {
+    pending: Option<mpsc::Receiver<Result<Event, String>>>,
+    due: Option<Instant>,
+    pub failed: bool,
+    owner: Vec<usize>,
+    edit: Option<usize>,
+    custom: bool,
+    stale: bool,
+}
+impl Live {
+    pub fn index(&mut self, req: &RenamePreviewRequest) {
+        let mut next = 0;
+        self.owner = req
+            .items
+            .iter()
+            .map(|i| {
+                if i.companion_suffix.is_none() {
+                    next += 1;
+                }
+                next - 1
+            })
+            .collect();
+    }
+}
+fn success() -> Color32 {
+    if palette().light {
+        palette().ok
+    } else {
+        Color32::from_rgb(16, 185, 129)
+    }
+}
+fn mono(t: impl Into<String>, color: Color32) -> RichText {
+    RichText::new(t).monospace().size(12.).color(color)
+}
+fn label(t: impl Into<String>) -> RichText {
+    RichText::new(t).font(FontId::new(12., FontFamily::Name("label".into())))
+}
+fn panel(fill: Color32, r: u8, pad: i8) -> Frame {
+    Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1_f32, palette().line.gamma_multiply(0.65)))
+        .corner_radius(r)
+        .inner_margin(pad)
+}
+fn flow(ui: &mut Ui, stacked: bool, draw: impl FnOnce(&mut Ui)) {
+    if stacked {
+        ui.vertical(draw);
+    } else {
+        ui.horizontal(draw);
+    }
+}
+fn field(ui: &mut Ui, name: &str, s: &mut String, w: f32, tint: Color32) -> bool {
+    ui.vertical(|ui| {
+        ui.set_width(w);
+        ui.spacing_mut().item_spacing.y = 6.;
+        ui.label(label(name));
+        panel(palette().deep, 9, 0)
+            .show(ui, |ui| {
+                ui.add(
+                    TextEdit::singleline(s)
+                        .id(if name == "Plantilla de salida" {
+                            Id::new("rename-template")
+                        } else {
+                            Id::new("rename-title")
+                        })
+                        .frame(false)
+                        .font(FontId::monospace(14.))
+                        .text_color(tint)
+                        .margin(Margin::symmetric(12, 9))
+                        .desired_width((w - 26.).max(30.)),
+                )
+                .changed()
+            })
+            .inner
+    })
+    .inner
+}
+fn action(ui: &mut Ui, text: &str, strong: bool, enabled: bool) -> bool {
+    let p = palette();
+    let ink = if strong { p.on } else { p.dim };
+    let b = Button::new(RichText::new(format!("        {text}")).color(ink))
+        .min_size(vec2(0., 38.))
+        .corner_radius(10)
+        .fill(if strong {
+            p.accent
+        } else {
+            p.selected.gamma_multiply(0.72)
+        })
+        .stroke(Stroke::new(1_f32, p.accent.gamma_multiply(0.28)));
+    let res = ui.add_enabled(enabled, b);
+    let c = res.rect.left_center() + vec2(19., 0.);
+    let stroke = Stroke::new(
+        1.5_f32,
+        if enabled {
+            ink
+        } else {
+            ink.gamma_multiply(0.5)
+        },
+    );
+    let pen = ui.painter();
+    if strong {
+        pen.circle_stroke(c, 7., stroke);
+        pen.add(Shape::line(
+            vec![c + vec2(-3., 0.), c + vec2(-1., 2.5), c + vec2(4., -3.)],
+            stroke,
+        ));
+    } else {
+        pen.add(Shape::line(
+            vec![c + vec2(-2., -7.), c + vec2(-7., -2.), c + vec2(-2., 3.)],
+            stroke,
+        ));
+        pen.add(Shape::line(
+            vec![
+                c + vec2(-7., -2.),
+                c + vec2(2., -2.),
+                c + vec2(6., 1.),
+                c + vec2(6., 5.),
+            ],
+            stroke,
+        ));
+    }
+    res.clicked()
+}
+impl Desktop {
+    pub(super) fn preview_tick(&mut self, ctx: &Context, changed: bool) {
+        if changed {
+            self.live.due = Some(Instant::now() + Duration::from_millis(160));
+            self.live.stale = self.live.pending.is_some();
+            self.live.failed = false;
+            self.batch.error.clear();
+            self.batch.only_conflicts = false;
+            self.preview = None;
+        }
+        if self.rx.is_some() || self.scan.is_none() || self.confirm.is_some() {
+            return;
+        }
+        if let Some(rx) = &self.live.pending {
+            let result = match rx.try_recv() {
+                Ok(result) => result,
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(40));
+                    return;
+                }
+                Err(_) => Err("No se pudo calcular la vista previa.".to_owned()),
+            };
+            self.live.pending = None;
+            if !self.live.stale {
+                match result {
+                    Ok(Event::Preview(req, p, n)) => {
+                        self.live.index(&req);
+                        self.batch.preview(&p);
+                        self.batch.unmatched = n;
+                        self.preview = Some((req, p));
+                    }
+                    Err(e) => {
+                        self.batch.error = e;
+                        self.live.failed = true;
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            self.live.stale = false;
+            ctx.request_repaint();
+        }
+        if self.live.failed || self.preview.is_some() {
+            return;
+        }
+        if let Some(due) = self.live.due {
+            if let Some(wait) = due.checked_duration_since(Instant::now()) {
+                ctx.request_repaint_after(wait);
+                return;
+            }
+            self.live.due = None;
+        }
+        let scan = self.scan.as_ref().unwrap();
+        if scan.files.is_empty() {
+            return;
+        }
+        if self.pattern.trim().is_empty()
+            || self.title.trim().is_empty()
+            || self
+                .corrections
+                .iter()
+                .zip(&self.selected)
+                .any(|(v, on)| *on && !v.is_empty() && v.parse::<u32>().is_err())
+        {
+            self.batch.error =
+                "Revisa el nombre base, la plantilla y los números de capítulo.".into();
+            self.live.failed = true;
+            ctx.request_repaint();
+            return;
+        }
+        let mut req = model::request(
+            scan,
+            self.title.clone(),
+            self.pattern.clone(),
+            self.season,
+            self.seq,
+            &self.selected,
+        );
+        req.prefix = self.prefix.clone();
+        req.suffix = self.suffix.clone();
+        req.start_number = if self.seq { self.first.max(1) } else { 1 };
+        for (i, item) in req.items.iter_mut().enumerate() {
+            item.episode_override = self.corrections[i].parse().ok();
+            let name = self.batch.names[i].trim();
+            if !name.is_empty() {
+                item.name_override = Some(name.to_owned());
+            }
+        }
+        let dir = scan.directory.clone();
+        let (nfo, subs, recover) = (self.batch.nfo, self.subtitles, self.batch.recover);
+        let (tx, rx) = mpsc::channel();
+        self.live.pending = Some(rx);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = model::companions(&mut req, dir, nfo, subs, recover).map(|n| {
+                let p = renamer::build_preview(&req);
+                Event::Preview(Box::new(req), p, n)
+            });
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+    }
+    fn options(&mut self, ui: &mut Ui) -> bool {
+        let mut changed = false;
+        ui.set_max_width(324.);
+        ui.strong("Archivos asociados");
+        changed |= ui.checkbox(&mut self.batch.nfo, "NFO").changed();
+        if self.batch.nfo {
+            changed |= ui
+                .checkbox(
+                    &mut self.batch.recover,
+                    "Recuperar NFO por temporada y capítulo",
+                )
+                .changed();
+        }
+        changed |= ui.checkbox(&mut self.subtitles, "Subtítulos").changed();
+        ui.separator();
+        ui.strong("Numeración y formato");
+        ui.horizontal(|ui| {
+            changed |= ui.checkbox(&mut self.seq, "Secuencial").changed();
+            if self.seq {
+                ui.label("Desde");
+                changed |= ui
+                    .add(DragValue::new(&mut self.first).range(1..=99999))
+                    .changed();
+            }
+        });
+        for (name, s) in [("Prefijo", &mut self.prefix), ("Sufijo", &mut self.suffix)] {
+            ui.horizontal(|ui| {
+                ui.label(name);
+                changed |= ui
+                    .add(TextEdit::singleline(s).desired_width(180.))
+                    .changed();
+            });
+        }
+        ui.horizontal_wrapped(|ui| {
+            for (name, tok) in [
+                ("Temp", "{temp:02}"),
+                ("Cap", "{cap:02}"),
+                ("Cap 000", "{cap:03}"),
+                ("Original", "{orig}"),
+                ("Vaciar", ""),
+            ] {
+                if ui.button(name).clicked() {
+                    if tok.is_empty() {
+                        self.pattern.clear()
+                    } else {
+                        self.pattern.push_str(tok)
+                    }
+                    changed = true;
+                }
+            }
+        });
+        if !self.selected.is_empty() {
+            ui.separator();
+            ui.strong("Selección");
+            ui.horizontal(|ui| {
+                if ui.button("Todos").clicked() {
+                    self.selected.fill(true);
+                    changed = true;
+                }
+                if ui.button("Ninguno").clicked() {
+                    self.selected.fill(false);
+                    changed = true;
+                }
+                if ui.button("Invertir").clicked() {
+                    for v in &mut self.selected {
+                        *v = !*v;
+                    }
+                    changed = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Primeros");
+                ui.add(DragValue::new(&mut self.batch.limit).range(1..=self.selected.len()));
+                if ui.button("Seleccionar").clicked() {
+                    for (i, v) in self.selected.iter_mut().enumerate() {
+                        *v = i < self.batch.limit;
+                    }
+                    changed = true;
+                }
+            });
+            if ui.button("Restablecer correcciones").clicked() {
+                self.corrections.fill(String::new());
+                self.batch.names.fill(String::new());
+                changed = true;
+            }
+        }
+        changed
+    }
+    fn rules(&mut self, ui: &mut Ui) -> bool {
+        let p = palette();
+        let mut changed = false;
+        let small = ui.available_width() < 790.;
+        panel(
+            p.card.gamma_multiply(p.opacity),
+            16,
+            if small { 12 } else { 20 },
+        )
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing = vec2(8., 16.);
+            flow(ui, small, |ui| {
+                ui.spacing_mut().item_spacing.y = 8.;
+                panel(p.deep, 10, 4).show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.;
+                        ui.spacing_mut().button_padding.x = if small { 7. } else { 14. };
+                        let mode = if self.live.custom {
+                            2
+                        } else if self.pattern == SERIES {
+                            0
+                        } else if self.pattern == MOVIE {
+                            1
+                        } else {
+                            2
+                        };
+                        for (i, text) in ["Serie (SxxExx)", "Película (Año)", "Personalizado"]
+                            .iter()
+                            .enumerate()
+                        {
+                            let active = mode == i;
+                            if ui
+                                .add(
+                                    Button::new(
+                                        RichText::new(*text)
+                                            .size(if small { 12. } else { 14. })
+                                            .color(if active { p.accent } else { p.dim }),
+                                    )
+                                    .corner_radius(6)
+                                    .fill(if active {
+                                        p.selected
+                                    } else {
+                                        Color32::TRANSPARENT
+                                    })
+                                    .stroke(Stroke::NONE),
+                                )
+                                .clicked()
+                            {
+                                self.live.custom = i == 2;
+                                if i != 2 {
+                                    self.pattern = if i == 0 { SERIES } else { MOVIE }.into();
+                                    self.prefix.clear();
+                                    self.suffix.clear();
+                                    self.seq = false;
+                                    self.first = 1;
+                                    self.config.profile.clear();
+                                    changed = true;
+                                } else {
+                                    ui.memory_mut(|m| m.request_focus(Id::new("rename-template")));
+                                }
+                            }
+                        }
+                    });
+                });
+                if !small && ui.available_width() > 335. {
+                    ui.add_space(ui.available_width() - 301.);
+                }
+                ui.horizontal_wrapped(|ui| {
+                    let profile = if self.config.profile.is_empty() {
+                        if self.pattern == SERIES {
+                            "Series TV"
+                        } else if self.pattern == MOVIE {
+                            "Cine"
+                        } else {
+                            "Personalizado"
+                        }
+                    } else {
+                        self.config.profile.as_str()
+                    };
+                    let title = format!("Perfil: {}", profile.chars().take(16).collect::<String>());
+                    ui.scope(|ui| {
+                        ui.spacing_mut().interact_size.y = 28.;
+                        ui.visuals_mut().widgets.inactive.corner_radius = CornerRadius::same(16);
+                        ui.menu_button(label(title), |ui| {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 5.;
+                                if self.profiles(ui) {
+                                    self.live.custom = false;
+                                    changed = true;
+                                }
+                            });
+                        });
+                    });
+                    if self.prefs.show_gaps
+                        && self.pattern != MOVIE
+                        && self.scan.as_ref().is_some_and(|s| !s.files.is_empty())
+                    {
+                        let (t, c) = if self.gaps.is_empty() {
+                            ("0 huecos de numeración".to_owned(), success())
+                        } else {
+                            ("Revisar numeración".to_owned(), p.warning)
+                        };
+                        let (r, _) = ui.allocate_exact_size(vec2(16., 16.), Sense::hover());
+                        let center = r.center();
+                        let st = Stroke::new(1.5_f32, c);
+                        ui.painter().circle_stroke(center, 7., st);
+                        ui.painter().add(Shape::line(
+                            vec![
+                                center + vec2(-3., 0.),
+                                center + vec2(-1., 2.),
+                                center + vec2(3., -2.),
+                            ],
+                            st,
+                        ));
+                        ui.label(label(t).color(c)).on_hover_text(&self.gaps);
+                    }
+                });
+            });
+            let w = ui.available_width();
+            let stacked = w < 705.;
+            let first = if stacked { w } else { w * 7. / 12. - 7. };
+            flow(ui, stacked, |ui| {
+                ui.spacing_mut().item_spacing = vec2(16., 10.);
+                changed |= field(
+                    ui,
+                    "Plantilla de salida",
+                    &mut self.pattern,
+                    first,
+                    p.accent,
+                );
+                ui.horizontal_top(|ui| {
+                    let season = if stacked { 104. } else { w / 6. - 13. };
+                    changed |= field(
+                        ui,
+                        "Nombre base",
+                        &mut self.title,
+                        if stacked {
+                            w - season - 17.
+                        } else {
+                            w - first - season - 33.
+                        },
+                        p.text,
+                    );
+                    ui.vertical(|ui| {
+                        ui.set_width(season);
+                        ui.spacing_mut().item_spacing.y = 6.;
+                        ui.label(label("Temporada"))
+                            .on_hover_text("Si hay varias temporadas se conservan las detectadas.");
+                        panel(p.deep, 9, 0).show(ui, |ui| {
+                            ui.spacing_mut().button_padding.x = 12.;
+                            ui.visuals_mut().widgets.inactive.weak_bg_fill = p.deep;
+                            ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::NONE;
+                            changed |= ui
+                                .add_sized(
+                                    [season - 2., 36.],
+                                    DragValue::new(&mut self.season).range(0..=999),
+                                )
+                                .changed();
+                        });
+                    });
+                });
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.y = 6.;
+                ui.spacing_mut().interact_size.y = 26.;
+                ui.label(label("Tokens rápidos:").color(p.dim));
+                for token in [
+                    "{nombre}",
+                    "S{temp:02}E{cap:02}",
+                    "{año}",
+                    "{calidad}",
+                    ".{ext}",
+                ] {
+                    if ui
+                        .add(
+                            Button::new(mono(format!("+ {token}"), p.text))
+                                .corner_radius(16)
+                                .fill(p.high)
+                                .stroke(Stroke::new(1_f32, p.line.gamma_multiply(0.65))),
+                        )
+                        .clicked()
+                    {
+                        if token == ".{ext}" && self.pattern.ends_with(token) {
+                            continue;
+                        }
+                        let pos = if token == ".{ext}" {
+                            self.pattern.len()
+                        } else {
+                            self.pattern
+                                .strip_suffix(".{ext}")
+                                .unwrap_or(&self.pattern)
+                                .len()
+                        };
+                        let space = pos > 0
+                            && !self.pattern[..pos].ends_with([' ', '.', '-', '_'])
+                            && token != ".{ext}";
+                        self.pattern
+                            .insert_str(pos, &format!("{}{token}", if space { " " } else { "" }));
+                        changed = true;
+                        self.live.custom = true;
+                    }
+                }
+                ui.menu_button(label("Opciones"), |ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 5.;
+                        changed |= self.options(ui);
+                    });
+                });
+            });
+        });
+        changed
+    }
+    fn table(&mut self, ui: &mut Ui) {
+        let p = palette();
+        let w = ui.available_width() - 2.;
+        let small = w < 630.;
+        let pad = if small { 8. } else { 16. };
+        let a = if small { 37. } else { 65. };
+        let status = if small { 77. } else { 110. };
+        let mid = (w + a - status) / 2.;
+        let row_h = if p.compact { 34. } else { 41. };
+        let text = |pen: &Painter, x: f32, y: f32, s: &str, c: Color32| {
+            pen.text(
+                pos2(x, y),
+                Align2::LEFT_CENTER,
+                s,
+                FontId::monospace(12.),
+                c,
+            );
+        };
+        let outer = panel(p.card.gamma_multiply(p.opacity), 16, 0);
+        outer.show(ui, |ui| {
+            ui.set_width(w);
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            let (head, _) = ui.allocate_exact_size(vec2(w, 41.), Sense::hover());
+            let pen = ui.painter();
+            pen.rect_filled(
+                head,
+                CornerRadius {
+                    nw: 15,
+                    ne: 15,
+                    sw: 0,
+                    se: 0,
+                },
+                p.deep.gamma_multiply(0.75),
+            );
+            for (offset, caption) in [
+                (pad, "EP."),
+                (a, "NOMBRE ACTUAL"),
+                (mid + 20., "NUEVO NOMBRE"),
+                (w - pad - 50., "ESTADO"),
+            ] {
+                pen.text(
+                    pos2(head.left() + offset, head.center().y),
+                    Align2::LEFT_CENTER,
+                    caption,
+                    FontId::new(
+                        if small { 10. } else { 12. },
+                        FontFamily::Name("label".into()),
+                    ),
+                    p.dim,
+                );
+            }
+            let Some((_, preview)) = &self.preview else {
+                let (r, _) = ui.allocate_exact_size(vec2(w, 92.), Sense::hover());
+                if self.scan.as_ref().is_none_or(|s| s.files.is_empty()) {
+                    let b = Rect::from_center_size(r.center(), vec2(192., 36.));
+                    if ui
+                        .put(b, Button::new("Elegir carpeta"))
+                        .on_hover_text("También puedes arrastrar vídeos o una carpeta")
+                        .clicked()
+                    {
+                        self.pick_batch();
+                    }
+                } else {
+                    ui.painter().text(
+                        r.center(),
+                        Align2::CENTER_CENTER,
+                        if self.live.failed {
+                            "Revisa las opciones del lote"
+                        } else {
+                            "Calculando vista previa…"
+                        },
+                        FontId::proportional(14.),
+                        p.dim,
+                    );
+                }
+                return;
+            };
+            let len = if self.batch.only_conflicts {
+                self.batch.conflicts.len()
+            } else {
+                preview.items.len()
+            };
+            let max = ui
+                .available_height()
+                .max(150.)
+                .min(ui.ctx().screen_rect().height().max(200.));
+            ScrollArea::vertical()
+                .id_salt("live-rows")
+                .max_height(max)
+                .auto_shrink([false, true])
+                .show_rows(ui, row_h, len, |ui, range| {
+                    for row in range {
+                        let i = if self.batch.only_conflicts {
+                            self.batch.conflicts[row]
+                        } else {
+                            row
+                        };
+                        let item = &preview.items[i];
+                        let (r, res) = ui
+                            .allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
+                        let pen = ui.painter();
+                        let x = r.left();
+                        let y = r.center().y;
+                        if res.hovered() || (p.alternate && row % 2 == 1) {
+                            pen.rect_filled(
+                                r,
+                                0.,
+                                if res.hovered() {
+                                    p.high
+                                } else {
+                                    p.low.gamma_multiply(0.5)
+                                },
+                            );
+                        }
+                        pen.hline(
+                            r.x_range(),
+                            r.top(),
+                            Stroke::new(1_f32, p.line.gamma_multiply(0.36)),
+                        );
+                        let (state, ink) = match item.status {
+                            Ready => ("Listo", success()),
+                            Unchanged => ("Sin cambios", p.dim),
+                            Disabled => ("Omitido", p.dim),
+                            _ => ("Revisar", p.warning),
+                        };
+                        let c = if state == "Revisar" {
+                            p.warning
+                        } else if item.status == Disabled {
+                            p.dim
+                        } else {
+                            p.accent
+                        };
+                        text(
+                            pen,
+                            x + pad,
+                            y,
+                            &format!("{:02}", item.effective_episode),
+                            c,
+                        );
+                        let draw = |l: f32, end: f32, name: &str, highlight: bool| {
+                            let bounds =
+                                Rect::from_min_max(pos2(x + l, r.top()), pos2(x + end, r.bottom()));
+                            let painter = pen.with_clip_rect(bounds.intersect(ui.clip_rect()));
+                            let font = FontId::monospace(12.);
+                            let tag = format!(
+                                "S{:02}E{:02}",
+                                item.effective_season, item.effective_episode
+                            );
+                            let full = painter.layout_no_wrap(name.to_owned(), font.clone(), p.dim);
+                            if full.size().x + 8. > bounds.width() {
+                                let mut job = text::LayoutJob::simple_singleline(
+                                    name.to_owned(),
+                                    font,
+                                    if highlight { p.text } else { p.dim },
+                                );
+                                job.wrap.max_rows = 1;
+                                job.wrap.max_width = bounds.width();
+                                job.wrap.break_anywhere = true;
+                                let galley = painter.layout_job(job);
+                                painter.galley(
+                                    pos2(x + l, y - galley.size().y / 2.),
+                                    galley,
+                                    p.dim,
+                                );
+                                return;
+                            }
+                            if let Some((before, after)) =
+                                name.split_once(&tag).filter(|_| highlight)
+                            {
+                                let first = painter.text(
+                                    pos2(x + l, y),
+                                    Align2::LEFT_CENTER,
+                                    before,
+                                    font.clone(),
+                                    p.text,
+                                );
+                                let size =
+                                    painter.layout_no_wrap(tag.clone(), font.clone(), c).size();
+                                painter.rect_filled(
+                                    Rect::from_min_size(
+                                        pos2(first.right(), y - 10.),
+                                        vec2(size.x + 8., 20.),
+                                    ),
+                                    4.,
+                                    if state == "Revisar" {
+                                        c.gamma_multiply(0.14)
+                                    } else {
+                                        p.selected.gamma_multiply(0.8)
+                                    },
+                                );
+                                text(&painter, first.right() + 4., y, &tag, c);
+                                text(&painter, first.right() + size.x + 8., y, after, p.text);
+                            } else {
+                                text(
+                                    &painter,
+                                    x + l,
+                                    y,
+                                    name,
+                                    if highlight { p.text } else { p.dim },
+                                );
+                            }
+                        };
+                        draw(a, mid - 15., &item.source_name, false);
+                        draw(mid + 20., w - status, &item.target_name, true);
+                        let center = pos2(x + mid, y);
+                        let st = Stroke::new(1.25_f32, p.dim);
+                        pen.line_segment([center - vec2(6., 0.), center + vec2(6., 0.)], st);
+                        pen.add(Shape::line(
+                            vec![
+                                center + vec2(1., -5.),
+                                center + vec2(6., 0.),
+                                center + vec2(1., 5.),
+                            ],
+                            st,
+                        ));
+                        let tag = pen.layout_no_wrap(
+                            state.into(),
+                            FontId::new(
+                                if small { 10. } else { 12. },
+                                FontFamily::Name("label".into()),
+                            ),
+                            ink,
+                        );
+                        let right = r.right() - pad;
+                        let badge = Rect::from_min_max(
+                            pos2(right - tag.size().x - 16., y - 10.),
+                            pos2(right, y + 10.),
+                        );
+                        pen.rect_filled(badge, 5., ink.gamma_multiply(0.15));
+                        pen.galley(badge.center() - tag.size() / 2., tag, ink);
+                        if res
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_ui(|ui| {
+                                ui.label(&item.source_name);
+                                ui.label(&item.target_name);
+                                if let Some(m) = &item.message {
+                                    ui.label(m);
+                                }
+                                ui.label("Haz clic para editar el vídeo y sus archivos asociados.");
+                            })
+                            .clicked()
+                        {
+                            self.live.edit = self.live.owner.get(i).copied();
+                        }
+                    }
+                });
+        });
+    }
+    fn edit_row(&mut self, ctx: &Context) -> bool {
+        let Some(i) = self.live.edit else {
+            return false;
+        };
+        let Some(scan) = &self.scan else { return false };
+        if i >= scan.files.len() {
+            self.live.edit = None;
+            return false;
+        }
+        let mut changed = false;
+        let mut close = false;
+        let response = Modal::new(Id::new("rename-edit")).show(ctx, |ui| {
+            ui.set_width((ctx.screen_rect().width() - 80.).clamp(235., 420.));
+            ui.heading("Editar archivo");
+            ui.label(&scan.files[i].file_name);
+            changed |= ui
+                .checkbox(&mut self.selected[i], "Incluir en el lote")
+                .changed();
+            ui.label("Nombre base");
+            changed |= ui
+                .add(TextEdit::singleline(&mut self.batch.names[i]).hint_text(&self.title))
+                .changed();
+            ui.label("Capítulo");
+            changed |= ui
+                .add(
+                    TextEdit::singleline(&mut self.corrections[i])
+                        .char_limit(5)
+                        .hint_text("Automático"),
+                )
+                .changed();
+            for (pos, n) in batch::numbers(&scan.files[i].stem).iter().enumerate() {
+                ui.horizontal(|ui| {
+                    if ui.button(n).clicked() {
+                        self.corrections[i] = n.clone();
+                        changed = true;
+                    }
+                    if ui.button("Usar esta posición en todos").clicked() {
+                        for (k, f) in scan.files.iter().enumerate() {
+                            if self.selected[k] {
+                                if let Some(v) = batch::numbers(&f.stem).get(pos) {
+                                    self.corrections[k] = v.clone();
+                                }
+                            }
+                        }
+                        changed = true;
+                    }
+                });
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Restablecer").clicked() {
+                    self.batch.names[i].clear();
+                    self.corrections[i].clear();
+                    changed = true;
+                }
+                close = primary(ui, "Listo");
+            });
+        });
+        if close || response.should_close() {
+            self.live.edit = None;
+        }
+        changed
+    }
+    pub fn rename(&mut self, ui: &mut Ui) {
+        let p = palette();
+        let w = ui.available_width();
+        let small = w < 770.;
+        ui.spacing_mut().item_spacing.y = 20.;
+        let mut apply = false;
+        let scan = self.scan.as_ref();
+        let n = scan.map_or(0, |s| s.files.len());
+        let dir = scan.map(|s| s.directory.clone()).unwrap_or_default();
+        let (ready, conflicts, can) = self.preview.as_ref().map_or((0, 0, false), |(_, r)| {
+            (r.ready_count, r.conflict_count, r.can_apply)
+        });
+        let mut pick = false;
+        flow(ui, small, |ui| {
+            ui.spacing_mut().item_spacing = vec2(10., 10.);
+            ui.vertical(|ui| {
+                ui.set_width(if small { w - 1. } else { w - 375. });
+                ui.spacing_mut().item_spacing.y = 4.;
+                ui.label(RichText::new("Renombrar por lotes").font(FontId::new(
+                    if small { 24. } else { 28. },
+                    theme::heading(ui),
+                )));
+                ui.spacing_mut().interact_size.y = 16.;
+                ui.horizontal(|ui| {
+                    if dir.is_empty() {
+                        muted(ui, "Arrastra vídeos o selecciona una carpeta para empezar.");
+                    } else {
+                        ui.label(
+                            label(match n {
+                                0 => "Sin vídeos en".into(),
+                                1 => "1 vídeo listo en".into(),
+                                _ => format!("{n} vídeos listos en"),
+                            })
+                            .color(p.dim),
+                        );
+                        pick = ui
+                            .add(
+                                Label::new(mono(&dir, p.text))
+                                    .truncate()
+                                    .sense(Sense::click()),
+                            )
+                            .on_hover_text("Elegir otra carpeta")
+                            .clicked();
+                    }
+                });
+            });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().button_padding.x = if small { 10. } else { 17. };
+                if action(ui, "Deshacer lote", false, true) {
+                    self.journal.load(false, 0);
+                    if let Some(info) = self.journal.undo_latest() {
+                        self.undo_info = Some(info);
+                        self.journal.open = false;
+                        self.confirm = Some(true);
+                    } else {
+                        self.journal.open = false;
+                        self.status = "No hay un lote para deshacer.".into();
+                    }
+                }
+                let title = if n == 0 {
+                    "Aplicar cambios".to_string()
+                } else if conflicts > 0 {
+                    format!("Revisar ({conflicts})")
+                } else {
+                    if ready == 1 {
+                        "Aplicar a 1 archivo".into()
+                    } else {
+                        format!("Aplicar a {ready} archivos")
+                    }
+                };
+                if action(ui, &title, true, can || conflicts > 0) {
+                    if conflicts > 0 {
+                        self.batch.only_conflicts = true;
+                    } else {
+                        apply = true;
+                    }
+                }
+            });
+        });
+        if pick {
+            self.pick_batch();
+            return;
+        }
+        if self.recursive_scan() {
+            muted(ui, "Para renombrar, analiza una carpeta sin subcarpetas.");
+            if ui.button("Analizar solo esta carpeta").clicked() {
+                self.recursive = false;
+                self.scan();
+            }
+            return;
+        }
+        let mut changed = self.rules(ui);
+        if !self.batch.error.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(p.error, &self.batch.error);
+                if ui.button("Reintentar").clicked() {
+                    changed = true;
+                }
+            });
+        }
+        if conflicts > 0
+            || (self.preview.is_some()
+                && (self.batch.unmatched > 0
+                    || ready == 0
+                    || self
+                        .preview
+                        .as_ref()
+                        .is_some_and(|(_, v)| v.items.len() > n)))
+        {
+            ui.horizontal_wrapped(|ui| {
+                muted(ui, &self.batch.summary);
+                if conflicts > 0 {
+                    ui.toggle_value(&mut self.batch.only_conflicts, "Solo conflictos");
+                    muted(ui, "Pulsa una fila para corregirla.");
+                }
+                if self.batch.unmatched > 0 {
+                    ui.colored_label(
+                        p.warning,
+                        format!("{} NFO sin asociar", self.batch.unmatched),
+                    );
+                }
+                if ready == 0 && conflicts == 0 {
+                    muted(ui, "Sin cambios");
+                    if ui.button("Otra carpeta").clicked() {
+                        self.pick_batch();
+                    }
+                }
+            });
+        }
+        self.table(ui);
+        changed |= self.edit_row(ui.ctx());
+        self.preview_tick(ui.ctx(), changed);
+        if apply && !changed && self.preview.as_ref().is_some_and(|(_, r)| r.can_apply) {
+            self.confirm = Some(false);
+        }
+    }
+}

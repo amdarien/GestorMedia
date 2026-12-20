@@ -2,6 +2,7 @@ use super::*;
 #[derive(Default)]
 pub struct Chrome {
     open: bool,
+    path_input: String,
     query: String,
     index: usize,
     capture: Option<String>,
@@ -157,9 +158,100 @@ impl Desktop {
                             ui.label(RichText::new("GestorMedia").color(p.dim));
                             ui.label("›");
                         }
-                        ui.strong(TABS[self.tab]);
+                        ui.label(RichText::new(TABS[self.tab]).color(p.accent));
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if self.tab == 2 {
+                            if ui
+                                .add_enabled(
+                                    !busy,
+                                    Button::new(
+                                        RichText::new(if self.journal.open {
+                                            "         Volver"
+                                        } else {
+                                            "         Historial"
+                                        })
+                                        .size(12.)
+                                        .color(p.dim),
+                                    )
+                                    .fill(p.selected.gamma_multiply(0.75))
+                                    .corner_radius(10)
+                                    .stroke(Stroke::new(1_f32, p.accent.gamma_multiply(0.3))),
+                                )
+                                .clicked()
+                            {
+                                if self.journal.open {
+                                    self.journal.open = false;
+                                } else {
+                                    self.journal.load(false, 0);
+                                }
+                            }
+                            let c = ui.min_rect().left_center() + vec2(17., 0.);
+                            let pen = ui.painter().clone();
+                            let stroke = Stroke::new(1.25_f32, p.dim);
+                            pen.circle_stroke(c, 6., stroke);
+                            pen.add(Shape::line(
+                                vec![c + vec2(0., -4.), c, c + vec2(3., 2.)],
+                                stroke,
+                            ));
+                            if width > 490. {
+                                let w = (ui.available_width() - 16.).clamp(80., 448.);
+                                ui.add_space(((ui.available_width() - w) / 2.).max(0.));
+                                let id = Id::new("rename-path");
+                                if !ui.memory(|m| m.has_focus(id)) {
+                                    self.shell.path_input = self
+                                        .scan
+                                        .as_ref()
+                                        .map(|s| s.directory.clone())
+                                        .unwrap_or_default();
+                                }
+                                let mut pick = false;
+                                Frame::new()
+                                    .fill(p.card)
+                                    .corner_radius(10)
+                                    .stroke(Stroke::new(1_f32, p.line.gamma_multiply(0.65)))
+                                    .inner_margin(Margin::symmetric(9, 0))
+                                    .show(ui, |ui| {
+                                        let response = ui.add_enabled(
+                                            !busy,
+                                            TextEdit::singleline(&mut self.shell.path_input)
+                                                .id(id)
+                                                .frame(false)
+                                                .desired_width((w - 52.).max(28.))
+                                                .font(FontId::monospace(12.))
+                                                .margin(Margin::symmetric(2, 8))
+                                                .hint_text("Pega una ruta y pulsa Intro"),
+                                        );
+                                        if response.lost_focus()
+                                            && ui.input(|i| i.key_pressed(Key::Enter))
+                                            && !self.shell.path_input.trim().is_empty()
+                                        {
+                                            self.path = self.shell.path_input.clone();
+                                            self.recursive = false;
+                                            self.scan();
+                                        }
+                                        let (box_rect, res) =
+                                            ui.allocate_exact_size(vec2(20., 30.), Sense::click());
+                                        let c = box_rect.center();
+                                        pen.rect_filled(
+                                            Rect::from_center_size(c, vec2(14., 10.)),
+                                            2.,
+                                            p.accent,
+                                        );
+                                        pen.rect_filled(
+                                            Rect::from_min_size(c - vec2(7., 7.), vec2(7., 4.)),
+                                            1.,
+                                            p.accent,
+                                        );
+                                        pick =
+                                            !busy && res.on_hover_text("Elegir carpeta").clicked();
+                                    });
+                                if pick {
+                                    self.pick_batch();
+                                }
+                            }
+                            return;
+                        }
                         if width > 850. {
                             let mut next = self.prefs.clone();
                             let label = match next.appearance.inspector_position.as_str() {
@@ -354,7 +446,7 @@ impl Desktop {
         let panel = if rail {
             panel.exact_width(64.)
         } else {
-            panel.default_width(236.).width_range(220. ..=260.)
+            panel.default_width(240.).width_range(220. ..=260.)
         };
         panel
             .frame(
@@ -368,10 +460,29 @@ impl Desktop {
                 ui.horizontal(|ui| {
                     let (rect, _) = ui.allocate_exact_size(vec2(36., 36.), Sense::hover());
                     let c = rect.center();
-                    ui.painter().rect_filled(rect, 11., p.accent);
+                    ui.painter()
+                        .rect_filled(rect, 10., p.selected.gamma_multiply(0.8));
+                    ui.painter().rect_stroke(
+                        rect,
+                        10.,
+                        Stroke::new(1_f32, p.accent.gamma_multiply(0.5)),
+                        StrokeKind::Inside,
+                    );
+                    ui.painter().rect_stroke(
+                        Rect::from_center_size(c, vec2(19., 16.)),
+                        3.,
+                        Stroke::new(1.5_f32, p.accent),
+                        StrokeKind::Inside,
+                    );
+                    for dx in [-6., 0., 6.] {
+                        ui.painter().line_segment(
+                            [c + vec2(dx - 2., -7.), c + vec2(dx + 1., -4.)],
+                            Stroke::new(1.5_f32, p.accent),
+                        );
+                    }
                     ui.painter().add(Shape::convex_polygon(
-                        vec![c + vec2(-5., -8.), c + vec2(8., 0.), c + vec2(-5., 8.)],
-                        p.on,
+                        vec![c + vec2(-2., -3.), c + vec2(4., 1.), c + vec2(-2., 5.)],
+                        p.accent,
                         Stroke::NONE,
                     ));
                     if !rail {
@@ -381,7 +492,12 @@ impl Desktop {
                                 RichText::new("GestorMedia")
                                     .font(FontId::new(19., theme::heading(ui))),
                             );
-                            muted(ui, concat!("v", env!("CARGO_PKG_VERSION"), "   Desktop"));
+                            ui.label(
+                                RichText::new(concat!("v", env!("CARGO_PKG_VERSION"), " Desktop"))
+                                    .monospace()
+                                    .size(12.)
+                                    .color(p.accent),
+                            );
                         });
                     }
                 });
@@ -393,13 +509,14 @@ impl Desktop {
                         if i == 2 {
                             if !short && !rail {
                                 ui.add_space(12.);
-                                muted(ui, "Herramientas");
+                                ui.label(RichText::new("HERRAMIENTAS").color(p.dim).size(12.));
                             } else {
                                 ui.separator();
                             }
                         }
                         if i == 6 {
-                            let storage = !rail
+                            let storage = self.tab != 2
+                                && !rail
                                 && !short
                                 && self.prefs.appearance.show_drive_space_in_sidebar
                                 && ui.available_height() > 152.;
@@ -450,13 +567,21 @@ impl Desktop {
                         );
                         pen.rect_filled(
                             r,
-                            21.,
+                            10.,
                             if active {
                                 p.selected
                             } else {
                                 p.high.gamma_multiply(hover)
                             },
                         );
+                        if active {
+                            pen.rect_stroke(
+                                r,
+                                10.,
+                                Stroke::new(1_f32, p.accent.gamma_multiply(0.3)),
+                                StrokeKind::Inside,
+                            );
+                        }
                         if res.has_focus() {
                             pen.rect_stroke(
                                 r,

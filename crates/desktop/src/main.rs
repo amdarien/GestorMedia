@@ -6,6 +6,7 @@ mod browser;
 mod journal;
 mod metadata;
 mod model;
+mod rename_view;
 mod shell;
 use appearance::palette;
 mod settings;
@@ -102,7 +103,7 @@ struct Desktop {
     gaps: String,
     first: u32,
     corrections: Vec<String>,
-    builder: bool,
+    live: rename_view::Live,
     prefix: String,
     suffix: String,
     list_view: bool,
@@ -203,6 +204,7 @@ impl Desktop {
         }
         if self.tab == 2 {
             self.scan = None;
+            self.live = Default::default();
             self.preview = None;
             self.batch.reset(0);
         }
@@ -342,6 +344,7 @@ impl Desktop {
                     self.gaps = model::gaps(&s);
                     self.corrections = vec![String::new(); s.files.len()];
                     self.batch.reset(s.files.len());
+                    self.live = Default::default();
                     self.journal.open = false;
                     self.scan = Some(s);
                     self.search.clear();
@@ -357,6 +360,7 @@ impl Desktop {
                 Event::Preview(req, p, unmatched) => {
                     self.batch.unmatched = unmatched;
                     self.batch.error.clear();
+                    self.live.index(&req);
                     self.batch.preview(&p);
                     self.status = format!(
                         "{} listos   ·   {} conflictos   ·   {} sin cambios",
@@ -395,6 +399,7 @@ impl Desktop {
                     self.batch.changing = None;
                     if self.tab == 2 {
                         self.batch.error = msg.clone();
+                        self.live.failed = true;
                     }
                     self.status = msg;
                     self.preview = None
@@ -778,465 +783,6 @@ impl Desktop {
             Ok(Event::ScanFolder(rfd::FileDialog::new().pick_folder()))
         })
     }
-    fn rename(&mut self, ui: &mut Ui) {
-        if self.recursive_scan() {
-            muted(
-                ui,
-                "Para renombrar, analiza una sola carpeta sin incluir subcarpetas.",
-            );
-            if ui.button("Analizar solo esta carpeta").clicked() {
-                self.recursive = false;
-                self.scan()
-            }
-            return;
-        }
-        if !self.batch.error.is_empty() {
-            ui.colored_label(palette().error, &self.batch.error);
-        }
-        self.profiles(ui);
-        if self.scan.is_none() {
-            return;
-        }
-        let scan = self.scan.as_ref().unwrap();
-        let mut changed = false;
-        let mut build = false;
-        if self.preview.is_none() {
-            let invalid = self
-                .corrections
-                .iter()
-                .zip(&self.selected)
-                .any(|(v, on)| *on && !v.is_empty() && v.parse::<u32>().is_err());
-            card().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Serie");
-                    changed |= ui.text_edit_singleline(&mut self.title).changed();
-                    ui.label(if model::multiple_seasons(scan) {
-                        "Temporada si falta"
-                    } else {
-                        "Temporada"
-                    });
-                    changed |= ui
-                        .add(DragValue::new(&mut self.season).range(0..=999))
-                        .changed();
-                    changed |= ui.checkbox(&mut self.seq, "Secuencial").changed();
-                    if self.seq {
-                        ui.label("Desde");
-                        changed |= ui
-                            .add(DragValue::new(&mut self.first).range(1..=99999))
-                            .changed();
-                    }
-                });
-                if self.builder {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("Plantilla");
-                        changed |= ui
-                            .add(
-                                TextEdit::singleline(&mut self.pattern)
-                                    .font(TextStyle::Monospace)
-                                    .desired_width(315.),
-                            )
-                            .changed();
-                        if ui.button("Vaciar").clicked() {
-                            self.pattern.clear();
-                            changed = true;
-                        }
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        for (label, token) in [
-                            ("Nombre", "{nombre}"),
-                            ("Temp", "{temp:02}"),
-                            ("Cap", "{cap:02}"),
-                            ("Cap 000", "{cap:03}"),
-                            ("Ext", "{ext}"),
-                            ("Espacio", " "),
-                            ("Guion", " - "),
-                            ("Punto", "."),
-                        ] {
-                            if ui
-                                .add(Button::new(label).corner_radius(16))
-                                .on_hover_text(token)
-                                .clicked()
-                            {
-                                self.pattern.push_str(token);
-                                changed = true;
-                            }
-                        }
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("Prefijo");
-                        changed |= ui
-                            .add(TextEdit::singleline(&mut self.prefix).desired_width(142.))
-                            .changed();
-                        ui.label("Sufijo");
-                        changed |= ui
-                            .add(TextEdit::singleline(&mut self.suffix).desired_width(142.))
-                            .changed();
-                    });
-                } else {
-                    ui.horizontal(|ui| {
-                        muted(ui, "Ejemplo");
-                        use gestormedia_core::template::{
-                            render_template, TemplateContext, TextCaseMode,
-                        };
-                        let ext = scan.files.first().map_or("mp4", |f| f.extension.as_str());
-                        let example = render_template(
-                            &self.pattern,
-                            &TemplateContext {
-                                name: &self.title,
-                                season: self.season,
-                                episode: if self.seq { self.first } else { 1 },
-                                index: 1,
-                                extension: ext,
-                                original_stem: "Original",
-                                case_mode: &TextCaseMode::Original,
-                                find_text: "",
-                                replace_text: "",
-                            },
-                        );
-                        let tail = format!(".{ext}");
-                        let label = if example.is_empty() {
-                            "Elige un patrón".to_string()
-                        } else {
-                            format!(
-                                "{}{}{}{}",
-                                self.prefix,
-                                example.strip_suffix(&tail).unwrap_or(&example),
-                                self.suffix,
-                                tail
-                            )
-                        };
-                        if ui
-                            .add(
-                                Label::new(RichText::new(label).color(palette().accent))
-                                    .truncate()
-                                    .sense(Sense::click()),
-                            )
-                            .on_hover_text("Editar patrón")
-                            .clicked()
-                        {
-                            self.builder = true;
-                        }
-                    });
-                }
-                ui.horizontal_wrapped(|ui| {
-                    changed|=ui.checkbox(&mut self.batch.nfo,"NFO").on_hover_text("Incluir las fichas con el mismo nombre que el vídeo").changed();changed |= ui
-                        .checkbox(&mut self.subtitles, "Subtítulos")
-                        .changed();
-                    if ui.button("Todos").clicked() {
-                        self.selected.fill(true);
-                        changed = true
-                    }
-                    if ui.button("Ninguno").clicked() {
-                        self.selected.fill(false);
-                        changed = true
-                    }
-                    ui.menu_button("Selección",|ui|{
-                         ui.horizontal(|ui|{ui.label("Primeros");ui.add(DragValue::new(&mut self.batch.limit).range(1..=self.selected.len().max(1)));
-                         if ui.button("Seleccionar").clicked(){for (i,v) in self.selected.iter_mut().enumerate(){*v=i<self.batch.limit;}ui.close_menu();}});
-                         if ui.button("Invertir selección").clicked(){for v in &mut self.selected{*v=!*v;}ui.close_menu();}
-                         if ui.button("Restablecer correcciones").clicked(){self.corrections.fill(String::new());self.batch.names.fill(String::new());ui.close_menu();}
-                    });
-                    build=ui.add_enabled(!self.title.trim().is_empty()&&!self.pattern.trim().is_empty()&&!invalid&&self.selected.contains(&true),Button::new(RichText::new("Vista previa").color(palette().on)).fill(palette().accent)).clicked();
-                });
-                if self.batch.nfo{
-                   ui.checkbox(&mut self.batch.recover,"Recuperar NFO por temporada y capítulo").on_hover_text("Para vídeos que ya renombraste. Comprueba las asociaciones en la vista previa.");
-                }
-                if invalid {
-                    ui.colored_label(
-                        palette().error,
-                        "Escribe un número de capítulo o deja la casilla vacía.",
-                    );
-                } else if self.subtitles {
-                    muted(ui, "Se incluirán los subtítulos con el mismo nombre base.");
-                }
-                if self.prefs.show_gaps && !self.gaps.is_empty() {
-                    ui.add(
-                        Label::new(
-                            RichText::new(format!("Huecos en el origen   ·   {}", self.gaps))
-                                .color(palette().warning),
-                        )
-                        .truncate(),
-                    )
-                    .on_hover_text(&self.gaps);
-                }
-            });
-        } else {
-            ui.horizontal_wrapped(|ui| {
-                ui.strong("Vista previa");
-                muted(
-                    ui,
-                    format!(
-                        "{}   ·   {}",
-                        self.title,
-                        if model::multiple_seasons(scan) {
-                            "Se conservan las temporadas detectadas".to_string()
-                        } else {
-                            format!("Temporada {}", self.season)
-                        }
-                    ),
-                );
-            });
-        }
-        if changed {
-            self.preview = None
-        }
-        let mut apply = false;
-        let mut pick_again = false;
-        if let Some((_, p)) = &self.preview {
-            ui.horizontal_wrapped(|ui| {
-                ui.colored_label(palette().ok, format!("{} listos", p.ready_count));
-                muted(ui, &self.batch.summary);
-                ui.colored_label(
-                    if p.conflict_count > 0 {
-                        palette().error
-                    } else {
-                        palette().dim
-                    },
-                    if p.conflict_count == 1 {
-                        "1 conflicto".into()
-                    } else {
-                        format!("{} conflictos", p.conflict_count)
-                    },
-                );
-                if p.ready_count == 0 && p.conflict_count == 0 {
-                    muted(ui, "No hay nombres que cambiar");
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                if self.batch.unmatched>0 {ui.label(format!("{} NFO sin asociar",self.batch.unmatched)).on_hover_text("Se conservarán sin cambios. Si ya renombraste los vídeos, edita las reglas y activa Recuperar NFO.");}
-                if p.conflict_count > 0 {
-                    if ui
-                        .selectable_label(self.batch.only_conflicts, "Solo conflictos")
-                        .clicked()
-                    {
-                        self.batch.only_conflicts = !self.batch.only_conflicts;
-                    }
-                }
-                if ui
-                    .button(if p.conflict_count > 0 {
-                        "Revisar y corregir"
-                    } else {
-                        "Editar reglas y selección"
-                    })
-                    .clicked()
-                {
-                    changed = true
-                }
-                if p.conflict_count == 0 && p.can_apply {
-                    apply = primary(ui, &format!("Aplicar a {} archivos", p.ready_count));
-                } else if p.conflict_count == 0 && ui.button("Otra carpeta").clicked() {
-                    pick_again = true;
-                }
-            });
-        }
-        if self.preview.is_none() {
-            ui.horizontal(|ui| {
-                muted(
-                    ui,
-                    format!(
-                        "{} de {} vídeos",
-                        self.selected.iter().filter(|v| **v).count(),
-                        self.selected.len()
-                    ),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    muted(ui, "Capítulo · editable");
-                });
-            });
-        }
-        let preview_width = ((ui.available_width() - 100.) / 2.).max(60.);
-        if let Some((_, preview)) = &self.preview {
-            if preview.conflict_count > 0 {
-                if let Some(reason) = preview.items.iter().find_map(|item| {
-                    item.message.as_ref().filter(|_| {
-                        !matches!(
-                            item.status,
-                            renamer::PreviewStatus::Disabled | renamer::PreviewStatus::Unchanged
-                        )
-                    })
-                }) {
-                    ui.colored_label(palette().error,if reason.contains("mismo nombre"){"Dos archivos tendrían el mismo nombre. Edita la selección o cambia la numeración."}else{reason});
-                }
-            }
-            ui.horizontal(|ui| {
-                for heading in ["Nombre actual", "Nombre nuevo"] {
-                    ui.allocate_ui_with_layout(
-                        vec2(preview_width, 22.),
-                        Layout::left_to_right(Align::Center),
-                        |ui| {
-                            ui.set_width(preview_width);
-                            ui.label(RichText::new(heading).color(palette().dim));
-                        },
-                    );
-                }
-                ui.label(RichText::new("Estado").color(palette().dim));
-            });
-        }
-        ScrollArea::vertical()
-            .id_salt(("names", self.preview.is_some()))
-            .show_rows(
-                ui,
-                34.,
-                self.preview
-                    .as_ref()
-                    .map_or(scan.files.len(), |(_, p)| if self.batch.only_conflicts{self.batch.conflicts.len()}else{p.items.len()}),
-                |ui, rows| {
-                    for row in rows {
-                        let i=if self.preview.is_some()&&self.batch.only_conflicts{self.batch.conflicts[row]}else{row};
-                        if palette().alternate&&row%2==1{ui.painter().rect_filled(Rect::from_min_size(ui.cursor().min,vec2(ui.available_width(),34.)),6.,palette().card.gamma_multiply(palette().opacity));}
-                        ui.push_id(i,|ui|ui.horizontal(|ui| {
-                            let (name, path, width) = if let Some((_, p)) = &self.preview {
-                                let item = &p.items[i];
-                                (&item.source_name, &item.source_path, preview_width)
-                            } else {
-                                changed |= ui.checkbox(&mut self.selected[i], "").changed();
-                                let f = &scan.files[i];
-                                (
-                                    &f.file_name,
-                                    &f.full_path,
-                                    (ui.available_width() - 180.).max(50.),
-                                )
-                            };
-                            ui.allocate_ui_with_layout(
-                                vec2(width, 32.),
-                                Layout::left_to_right(Align::Center),
-                                |ui| {
-                                    ui.set_width(width);
-                                    ui.add(Label::new(name).truncate()).on_hover_text(path);
-                                },
-                            );
-                            if self.preview.is_none() {
-                                let hint = if self.seq {
-                                    "Auto".to_owned()
-                                } else {
-                                    scan.files[i]
-                                        .detected
-                                        .episode
-                                        .map_or("Auto".into(), |e| e.to_string())
-                                };
-                                changed |= ui
-                                    .add(
-                                        TextEdit::singleline(&mut self.corrections[i])
-                                            .desired_width(72.)
-                                            .char_limit(5)
-                                            .hint_text(hint),
-                                    )
-                                    .on_hover_text(
-                                        "Corrige el capítulo. Vacío usa la regla del lote.",
-                                    ).changed();
-                                ui.menu_button(if self.batch.names[i].is_empty(){"Editar"}else{"Manual"},|ui|{
-                                    ui.set_max_width(310.);
-                                    ui.label("Nombre base de este archivo");
-                                    ui.add(TextEdit::singleline(&mut self.batch.names[i]).hint_text("Usar el del lote"));
-                                    ui.label("Elige el número de capítulo");
-                                    ui.horizontal_wrapped(|ui|{
-                                        for (pos,n) in batch::numbers(&scan.files[i].stem).iter().enumerate(){
-                                            if ui.button(n.as_str()).clicked(){self.corrections[i]=n.clone();ui.close_menu();}
-                                            if ui.small_button("En todos").on_hover_text("Usar esta posición numérica en los vídeos seleccionados").clicked(){
-                                                for (k,file) in scan.files.iter().enumerate(){
-                                                    if self.selected[k]{if let Some(v)=batch::numbers(&file.stem).get(pos){self.corrections[k]=v.clone();}}
-                                                }ui.close_menu();
-                                            }
-                                        }
-                                    });
-                                    if ui.button("Restablecer archivo").clicked(){self.batch.names[i].clear();self.corrections[i].clear();ui.close_menu();}
-                                });
-                            }
-                            if let Some((_, p)) = &self.preview {
-                                let item = &p.items[i];
-
-                                let color = match item.status {
-                                    renamer::PreviewStatus::Ready => palette().ok,
-                                    renamer::PreviewStatus::Unchanged
-                                    | renamer::PreviewStatus::Disabled => palette().dim,
-                                    _ => palette().error,
-                                };
-                                ui.allocate_ui_with_layout(
-                                    vec2(width, 32.),
-                                    Layout::left_to_right(Align::Center),
-                                    |ui| {
-                                        ui.set_width(width);
-                                        ui.add(
-                                            Label::new(
-                                                RichText::new(&item.target_name).color(color),
-                                            )
-                                            .truncate(),
-                                        )
-                                        .on_hover_text(
-                                            format!(
-                                                "{}\n{}",
-                                                match item.status {
-                                                    renamer::PreviewStatus::Ready =>
-                                                        "Listo para renombrar",
-                                                    renamer::PreviewStatus::Unchanged =>
-                                                        "Sin cambios",
-                                                    renamer::PreviewStatus::Disabled =>
-                                                        "No seleccionado",
-                                                    _ => "Conflicto",
-                                                },
-                                                item.message.as_ref().unwrap_or(&item.target_path)
-                                            ),
-                                        );
-                                    },
-                                );
-                                ui.add(
-                                    Label::new(
-                                        RichText::new(match item.status {
-                                            renamer::PreviewStatus::Ready => "Listo",
-                                            renamer::PreviewStatus::Unchanged => "Sin cambios",
-                                            renamer::PreviewStatus::Disabled => "Omitido",
-                                            _ => "Conflicto",
-                                        })
-                                        .size(12.)
-                                        .color(color),
-                                    )
-                                    .truncate(),
-                                );
-                            }
-                        }));
-                    }
-                },
-            );
-        if changed {
-            self.preview = None
-        }
-        if build {
-            let mut req = model::request(
-                scan,
-                self.title.clone(),
-                self.pattern.clone(),
-                self.season,
-                self.seq,
-                &self.selected,
-            );
-            req.prefix = self.prefix.clone();
-            req.suffix = self.suffix.clone();
-            req.start_number = if self.seq { self.first.max(1) } else { 1 };
-            for (item, value) in req.items.iter_mut().zip(&self.corrections) {
-                item.episode_override = value.parse().ok();
-            }
-            let dir = scan.directory.clone();
-            for (item, name) in req.items.iter_mut().zip(&self.batch.names) {
-                if !name.trim().is_empty() {
-                    item.name_override = Some(name.trim().to_owned());
-                }
-            }
-            self.batch.only_conflicts = false;
-            let nfo = self.batch.nfo;
-            let recover = self.batch.recover;
-            let link = self.subtitles;
-            self.start("Preparando vista previa", move |_, _| {
-                let unmatched = model::companions(&mut req, dir, nfo, link, recover)?;
-                let preview = renamer::build_preview(&req);
-                Ok(Event::Preview(Box::new(req), preview, unmatched))
-            })
-        } else if pick_again {
-            self.pick_batch();
-        } else if apply && !changed {
-            self.confirm = Some(false)
-        }
-    }
     fn recursive_scan(&self) -> bool {
         self.scan.as_ref().is_some_and(|s| {
             s.files
@@ -1402,7 +948,13 @@ impl eframe::App for Desktop {
                         self.tab += 1;
                     }
                 }
-                if self.smoke_frame % 4 == 2 {
+                if self.smoke_frame % 4 == 2
+                    && (self.tab != 2
+                        || self.preview.is_some()
+                        || self.live.failed
+                        || self.scan.as_ref().unwrap().files.is_empty()
+                        || self.recursive_scan())
+                {
                     ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()))
                 }
             } else if self.smoke_frame > 0 {
@@ -1410,22 +962,6 @@ impl eframe::App for Desktop {
             }
             if self.tab == 6 && std::env::var_os("GESTORMEDIA_NEWS_TEST").is_some() {
                 self.news = true;
-            }
-            if self.tab == 2
-                && self.preview.is_none()
-                && std::env::var_os("GESTORMEDIA_RULES_TEST").is_none()
-            {
-                let req = model::request(
-                    self.scan.as_ref().unwrap(),
-                    self.title.clone(),
-                    self.pattern.clone(),
-                    self.season,
-                    self.seq,
-                    &self.selected,
-                );
-                let p = renamer::build_preview(&req);
-                self.batch.preview(&p);
-                self.preview = Some((Box::new(req), p));
             }
             self.smoke_frame += 1;
             if self.tab >= TABS.len() {
@@ -1518,11 +1054,50 @@ impl eframe::App for Desktop {
                             self.cancel.store(true, Ordering::Relaxed)
                         }
                     } else {
-                        ui.add(
-                            Label::new(RichText::new(&self.status).monospace().size(12.))
-                                .truncate(),
-                        )
-                        .on_hover_text(&self.status);
+                        let (r, _) = ui.allocate_exact_size(vec2(9., 16.), Sense::hover());
+                        ui.painter().circle_filled(
+                            r.center(),
+                            4.,
+                            if self.batch.error.is_empty() {
+                                Color32::from_rgb(16, 185, 129)
+                            } else {
+                                palette().error
+                            },
+                        );
+                        let w = ui.available_width() - 28.;
+                        let wide = w > 700.;
+                        ui.allocate_ui_with_layout(
+                            vec2(if wide { w - 210. } else { w }, 18.),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.add(
+                                    Label::new(
+                                        RichText::new(&self.status).size(12.).color(palette().dim),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(&self.status);
+                            },
+                        );
+                        if wide {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let theme = match self.prefs.appearance.theme_preset.as_str() {
+                                    "obsidian" => "Obsidian",
+                                    "charcoal" => "Charcoal",
+                                    "fjord" => "Fjord",
+                                    _ => "Papel",
+                                };
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{theme} Desktop · {}%",
+                                        self.prefs.appearance.ui_scale_percent
+                                    ))
+                                    .monospace()
+                                    .size(12.)
+                                    .color(palette().dim),
+                                );
+                            });
+                        }
                     }
                 });
             });
@@ -1535,16 +1110,12 @@ impl eframe::App for Desktop {
             )
             .show(ctx, |ui| {
                 ui.add_enabled_ui(!busy, |ui| {
+                    if self.tab==2 && !self.journal.open && self.batch.done.is_none(){
+                        if compact || ui.available_height()<530.{ScrollArea::vertical().id_salt("rename-page").show(ui,|ui|self.rename(ui));}else{self.rename(ui)}
+                        return;
+                    }
                     ui.horizontal(|ui|{
                    ui.label(RichText::new(if self.tab==2&&self.journal.open{"Historial"}else if self.tab==6&&self.news{"Novedades"}else if self.tab==2{"Renombrar por lotes"}else if self.tab==5{"Traslados entre discos"}else{TABS[self.tab]}).font(FontId::new(if compact{24.}else{28.},theme::heading(ui))));
-                   if self.tab==2 {
-                        ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
-                            if ui.button(if self.journal.open{"Volver"}else{"Historial"}).clicked(){
-                                if self.journal.open{self.journal.open=false;}else{self.journal.load(false,0);}
-                            }
-                            if !self.journal.open&&self.scan.is_some()&&ui.button("Elegir carpeta").clicked(){self.pick_batch();}
-                        });
-                    }
                     if self.tab==6{ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
                         if ui.button(if self.news{"Preferencias"}else{"Novedades"}).clicked(){self.news=!self.news;}
                     });}
@@ -1565,7 +1136,7 @@ impl eframe::App for Desktop {
                     } else if self.tab == 1 && self.current.is_none() {
                         self.library(ui)
                     } else if self.tab == 2 {
-                        if compact || self.builder {ScrollArea::vertical().id_salt("compact-rename").show(ui,|ui|self.rename(ui));}else{self.rename(ui)}
+                        self.rename(ui)
                     } else {
                         ScrollArea::vertical()
                             .id_salt(self.tab)

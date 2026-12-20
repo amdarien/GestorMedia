@@ -4,6 +4,7 @@ Las maquetas y las dos guías de Stitch de GestorMedia 3.0 son la referencia vis
 
 ## Ventana
 
+- Una sola barra de título integrada, sin decoración adicional del sistema. Reservar el extremo derecho para minimizar, maximizar o restaurar y cerrar. Permitir arrastre y doble clic en espacio libre. Usar el icono Obsidian de `crates/desktop/obsidian.ico` en la ventana, el lateral, el ejecutable y el instalador.
 - Barra de comandos de 48 puntos con ruta de navegación, búsqueda global, escala, material e inspector. Ctrl+K abre la búsqueda.
 - Lateral de 220 a 260 puntos. A menos de 1024 puntos se reduce a 64. Separa las herramientas de Mis discos y Biblioteca. El almacenamiento local y los ajustes van al pie.
 - Fondo #0E1513, panel lateral #161D1B, tarjetas #1A211F, texto #DDE4E1 y acento #4FDBC8. Usa #FFB59E para huecos y ocupación superior al 85 %. Tema claro Paper con fondo #F4FBF8 y acción #006B5F.

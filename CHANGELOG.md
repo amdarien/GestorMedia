@@ -1,5 +1,9 @@
 # Novedades de GestorMedia
 
+## 2.1.2 · Ventana integrada e icono Obsidian
+- Barra superior única con controles de ventana, arrastre y doble clic para maximizar y restaurar.
+- Icono Obsidian unificado para la aplicación, el menú Inicio y el instalador.
+
 ## 2.1.1 · Renombrar con vista previa en vivo
 - Plantilla, nombre base, temporada, perfiles y parámetros rápidos en una sola pantalla.
 - Compara los nombres mientras escribes y pulsa cualquier fila para corregir el episodio o excluirlo.

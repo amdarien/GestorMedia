@@ -14,6 +14,7 @@ mod store;
 mod theme;
 mod tools;
 mod updates;
+mod window;
 use eframe::egui::*;
 use gestormedia_core::{
     duplicates,
@@ -1185,6 +1186,7 @@ impl eframe::App for Desktop {
                 self.confirm = None
             }
         }
+        window::resize(ctx);
     }
 }
 fn main() -> eframe::Result {
@@ -1194,12 +1196,8 @@ fn main() -> eframe::Result {
     let opts = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_transparent(true)
-            .with_icon(
-                eframe::icon_data::from_png_bytes(include_bytes!(
-                    "../../../src-tauri/icons/128x128.png"
-                ))
-                .unwrap(),
-            )
+            .with_decorations(false)
+            .with_icon(window::icon())
             .with_inner_size(
                 if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--smoke"))
                     && std::env::var_os("GESTORMEDIA_COMPACT_TEST").is_some()

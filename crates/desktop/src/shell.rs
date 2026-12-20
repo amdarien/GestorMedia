@@ -3,6 +3,7 @@ use super::*;
 pub struct Chrome {
     open: bool,
     path_input: String,
+    logo: Option<TextureHandle>,
     query: String,
     index: usize,
     capture: Option<String>,
@@ -125,7 +126,7 @@ impl Desktop {
                 }
             }
         }
-        let width = ctx.screen_rect().width();
+
         TopBottomPanel::top("command")
             .exact_height(48.)
             .frame(
@@ -134,7 +135,12 @@ impl Desktop {
                     .inner_margin(Margin::symmetric(16, 6)),
             )
             .show(ctx, |ui| {
-                ui.horizontal_centered(|ui| {
+                let width = window::title_bar(ui, self.mutating);
+                let mut rect = ui.max_rect();
+                rect.max.x = width;
+                let mut bar = ui.new_child(UiBuilder::new().max_rect(rect));
+                bar.set_clip_rect(rect);
+                bar.horizontal_centered(|ui| {
                     ui.add_enabled_ui(!busy, |ui| {
                         let (r, res) = ui.allocate_exact_size(vec2(32., 32.), Sense::click());
                         let c = r.center();
@@ -194,7 +200,7 @@ impl Desktop {
                                 vec![c + vec2(0., -4.), c, c + vec2(3., 2.)],
                                 stroke,
                             ));
-                            if width > 490. {
+                            if width > 375. {
                                 let w = (ui.available_width() - 16.).clamp(80., 448.);
                                 ui.add_space(((ui.available_width() - w) / 2.).max(0.));
                                 let id = Id::new("rename-path");
@@ -252,7 +258,7 @@ impl Desktop {
                             }
                             return;
                         }
-                        if width > 850. {
+                        if width > 940. {
                             let mut next = self.prefs.clone();
                             let label = match next.appearance.inspector_position.as_str() {
                                 "hidden" => "Activar inspector",
@@ -458,33 +464,24 @@ impl Desktop {
                 let short = ctx.screen_rect().height() < 640.;
                 ui.spacing_mut().item_spacing.y = if short { 4. } else { 8. };
                 ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(vec2(36., 36.), Sense::hover());
-                    let c = rect.center();
-                    ui.painter()
-                        .rect_filled(rect, 10., p.selected.gamma_multiply(0.8));
-                    ui.painter().rect_stroke(
-                        rect,
-                        10.,
-                        Stroke::new(1_f32, p.accent.gamma_multiply(0.5)),
-                        StrokeKind::Inside,
-                    );
-                    ui.painter().rect_stroke(
-                        Rect::from_center_size(c, vec2(19., 16.)),
-                        3.,
-                        Stroke::new(1.5_f32, p.accent),
-                        StrokeKind::Inside,
-                    );
-                    for dx in [-6., 0., 6.] {
-                        ui.painter().line_segment(
-                            [c + vec2(dx - 2., -7.), c + vec2(dx + 1., -4.)],
-                            Stroke::new(1.5_f32, p.accent),
+                    let logo = self.shell.logo.get_or_insert_with(|| {
+                        let icon = window::icon();
+                        let original =
+                            ::image::RgbaImage::from_raw(icon.width, icon.height, icon.rgba)
+                                .unwrap();
+                        let thumb = ::image::imageops::resize(
+                            &original,
+                            48,
+                            48,
+                            ::image::imageops::FilterType::Lanczos3,
                         );
-                    }
-                    ui.painter().add(Shape::convex_polygon(
-                        vec![c + vec2(-2., -3.), c + vec2(4., 1.), c + vec2(-2., 5.)],
-                        p.accent,
-                        Stroke::NONE,
-                    ));
+                        ui.ctx().load_texture(
+                            "Obsidian",
+                            ColorImage::from_rgba_unmultiplied([48, 48], thumb.as_raw()),
+                            TextureOptions::LINEAR,
+                        )
+                    });
+                    ui.image((logo.id(), vec2(36., 36.)));
                     if !rail {
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 0.;

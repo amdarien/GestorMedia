@@ -2,9 +2,9 @@ Unicode True
 RequestExecutionLevel user
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
-!define VERSION "2.1.1"
+!define VERSION "2.1.2"
 SetCompressor /SOLID lzma
-VIProductVersion "2.1.1.0"
+VIProductVersion "2.1.2.0"
 VIAddVersionKey "ProductName" "GestorMedia"
 VIAddVersionKey "FileDescription" "Instalador de GestorMedia"
 VIAddVersionKey "ProductVersion" "${VERSION}"
@@ -17,8 +17,8 @@ Var testing
 Name "GestorMedia"
 OutFile "${BUILD}\GestorMedia-${VERSION}-Instalador.exe"
 InstallDir "$LOCALAPPDATA\GestorMedia"
-!define MUI_ICON "..\..\src-tauri\icons\icon.ico"
-!define MUI_UNICON "..\..\src-tauri\icons\icon.ico"
+!define MUI_ICON "obsidian.ico"
+!define MUI_UNICON "obsidian.ico"
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\GestorMedia"
 !define MUI_WELCOMEPAGE_TEXT "Cierra GestorMedia antes de continuar. El instalador conservará tus vídeos, la biblioteca y los datos de versiones anteriores. Si vienes de la versión 1, revisa la clave de TMDB y tus preferencias después de instalar."
 !insertmacro MUI_PAGE_WELCOME

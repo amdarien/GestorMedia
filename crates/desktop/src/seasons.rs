@@ -21,7 +21,7 @@ pub fn trailing_number(path: &Path) -> Option<u32> {
             .map(str::to_owned)
             .collect::<Vec<_>>()
     };
-    let (a, b) = (title(prefix), title(parent));
+    let (a, b) = (title(prefix), title(model::series_base(parent)));
     let typo = a.len() >= 3
         && a.len() == b.len()
         && a[1..] == b[1..]
@@ -56,21 +56,18 @@ pub fn scan(
     if chosen.is_empty() {
         folders.push(base.clone());
         if base.parent().is_some() {
+            let parent_title = model::folder_title(&base.to_string_lossy()).0;
+            let expected = model::series_base(&parent_title).to_lowercase();
             for entry in std::fs::read_dir(&base).map_err(|e| e.to_string())? {
                 if !active() {
                     return Err("Análisis cancelado".into());
                 }
                 let path = entry.map_err(|e| e.to_string())?.path();
-                if path.is_dir()
-                    && number(&path).is_some()
-                    && readable_folder(&path)
-                    && model::folder_title(&path.to_string_lossy())
-                        .0
-                        .to_lowercase()
-                        == model::folder_title(&base.to_string_lossy())
-                            .0
-                            .to_lowercase()
-                {
+                if !readable_folder(&path) {
+                    continue;
+                }
+                let (name, season) = model::folder_title(&path.to_string_lossy());
+                if season.is_some() && name.to_lowercase() == expected {
                     folders.push(path);
                 }
             }

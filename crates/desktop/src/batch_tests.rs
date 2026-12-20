@@ -681,3 +681,60 @@ fn selected_folders_reset_numbering_and_scope() {
         [(2, 7), (2, 8), (10, 7), (10, 8)]
     );
 }
+#[test]
+fn season_list_in_parent_name() {
+    let s = Sample::new();
+    let root = s.root.join("serie de prueba 1,2");
+    let mut dirs = vec![];
+    for (season, count, ext) in [(1, 13, "avi"), (2, 10, "mpg")] {
+        let dir = root.join(format!("Serie de prueba T {season}"));
+        fs::create_dir_all(&dir).unwrap();
+        for ep in 1..=count {
+            for suffix in [ext, "nfo"] {
+                fs::write(
+                    dir.join(format!("{season:02}x{ep:02} Serie de prueba.{suffix}")),
+                    "fixture",
+                )
+                .unwrap();
+            }
+        }
+        dirs.push(dir);
+    }
+    let base = root.display().to_string();
+    for paths in [&[][..], dirs.as_slice()] {
+        let (scan, _) = seasons::scan(&base, paths, &|| true, &|_, _, _| {}).unwrap();
+        assert_eq!(scan.files.len(), 23);
+        assert_eq!(model::suggested(&scan), "Serie de prueba");
+        let mut req = model::request(
+            &scan,
+            model::suggested(&scan),
+            "{nombre} S{temp:02}E{cap:02}.{ext}".into(),
+            1,
+            false,
+            &[true; 23],
+        );
+        seasons::prepare(&mut req, &scan, false);
+        assert!(model::companions(&mut req, base.clone(), true, true, false)
+            .unwrap()
+            .is_empty());
+        let p = build_preview(&req);
+        assert!(p.can_apply);
+        assert_eq!(p.ready_count, 46);
+        let mut groups = rename_view::groups::Groups::default();
+        groups.index(&req, &p);
+        assert_eq!(groups.headings.len(), 2);
+        let mut db = s.db();
+        let done = db.apply_checked(&req, Some(&p)).unwrap();
+        assert!(dirs[0].join("Serie de prueba S01E13.avi").exists());
+        assert!(dirs[1].join("Serie de prueba S02E10.mpg").exists());
+        assert!(dirs[1].join("Serie de prueba S02E10.nfo").exists());
+        db.undo(&done.batch.batch_id).unwrap();
+        assert!(p
+            .items
+            .iter()
+            .all(|i| PathBuf::from(&i.source_path).exists()));
+    }
+    assert_eq!(model::series_base("Serie 1, 2, 10"), "Serie");
+    assert_eq!(model::series_base("Serie 2020"), "Serie 2020");
+    assert_eq!(model::series_base("Una, dos"), "Una, dos");
+}

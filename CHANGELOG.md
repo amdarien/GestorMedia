@@ -1,5 +1,8 @@
 # Novedades de GestorMedia
 
+## 2.1.8 · Detección de temporadas
+- Renombrar reconoce las carpetas de serie que terminan en una lista como «1,2». Al encontrar las temporadas correspondientes, usa el título de la serie sin añadir la lista a los capítulos.
+
 ## 2.1.7 · Renombrar varias temporadas
 - Elige la carpeta de la serie o selecciona varias temporadas de la misma carpeta. La vista previa separa los capítulos por carpeta.
 - Cada temporada conserva sus vídeos, subtítulos, NFO y avisos TXT. La numeración secuencial vuelve a empezar en cada carpeta.

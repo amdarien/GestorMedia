@@ -26,6 +26,15 @@ fn tidy(s: &str) -> String {
 fn clean(s: &str) -> String {
     ORDER.replace(&tidy(s), "$1").into_owned()
 }
+// Only interpret a comma-separated suffix as a season list in a season context.
+pub fn series_base(name: &str) -> &str {
+    static LIST: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^(.+?)[\s_-]+(?:(?:temporadas?|temp|t|s)\s*)?\d{1,3}(?:\s*,\s*(?:t|s)?\s*\d{1,3})+$").unwrap()
+    });
+    LIST.captures(name)
+        .and_then(|c| c.get(1))
+        .map_or(name, |m| m.as_str())
+}
 pub fn folder_title(dir: &str) -> (String, Option<u32>) {
     let p = Path::new(dir);
     let leaf = p.file_name().unwrap_or_default().to_string_lossy();
@@ -35,7 +44,9 @@ pub fn folder_title(dir: &str) -> (String, Option<u32>) {
             .and_then(Path::file_name)
             .unwrap_or_default()
             .to_string_lossy();
-        let name = c.get(1).map_or(parent.as_ref(), |n| n.as_str());
+        let name = c
+            .get(1)
+            .map_or_else(|| series_base(&parent), |n| n.as_str());
         return (
             clean(name),
             c.get(2)
@@ -49,7 +60,7 @@ pub fn folder_title(dir: &str) -> (String, Option<u32>) {
             .and_then(Path::file_name)
             .unwrap_or_default()
             .to_string_lossy();
-        return (clean(&parent), Some(n));
+        return (clean(series_base(&parent)), Some(n));
     }
     (clean(&leaf), None)
 }
@@ -120,6 +131,17 @@ pub fn group(files: &[ScannedFile]) -> Vec<Work> {
 
 pub fn suggested(scan: &ScanResult) -> String {
     let (name, _) = folder_title(&scan.directory);
+    let base = series_base(&name);
+    if base != name {
+        for f in &scan.files {
+            if f.parent_dir != scan.directory {
+                let (title, season) = folder_title(&f.parent_dir);
+                if season.is_some() && title.to_lowercase() == base.to_lowercase() {
+                    return title;
+                }
+            }
+        }
+    }
     if name.is_empty() {
         clean(&scan.suggested_title)
     } else {

@@ -1,5 +1,9 @@
 # Novedades de GestorMedia
 
+## 2.1.9 · Elegir carpeta
+- Elegir carpeta revisa la carpeta principal y sus subcarpetas inmediatas. Abre Subcarpetas para consultar las temporadas incluidas o entrar en otra carpeta.
+- Usa Varias carpetas para seleccionar temporadas concretas de una misma serie.
+
 ## 2.1.8 · Detección de temporadas
 - Renombrar reconoce las carpetas de serie que terminan en una lista como «1,2». Al encontrar las temporadas correspondientes, usa el título de la serie sin añadir la lista a los capítulos.
 

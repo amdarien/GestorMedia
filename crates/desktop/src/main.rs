@@ -78,7 +78,13 @@ enum Event {
     ScanFolder(Option<PathBuf>),
     Seasons(Vec<PathBuf>),
     Progress(usize, usize),
-    Scan(ScanResult, store::Update, bool, Vec<bool>),
+    Scan(
+        ScanResult,
+        store::Update,
+        bool,
+        Vec<bool>,
+        Vec<(PathBuf, bool)>,
+    ),
     Init(
         Vec<Drive>,
         store::Collection,
@@ -200,6 +206,10 @@ impl Desktop {
         })
     }
     fn scan(&mut self) {
+        if self.tab == 2 {
+            self.recursive = false;
+            self.journal.open = false;
+        }
         self.scan_selected(Vec::new());
     }
     fn scan_selected(&mut self, only: Vec<PathBuf>) {
@@ -247,8 +257,9 @@ impl Desktop {
             let progress = |_: &std::path::Path, n, total| {
                 let _ = tx.send(Event::Progress(n, total));
             };
+            let mut children = Vec::new();
             let (s, scopes) = if rename && only.is_empty() {
-                seasons::scan(&opts.directory, &folders, &active, &progress)?
+                seasons::scan(&opts.directory, &folders, &active, &progress, &mut children)?
             } else {
                 let s =
                     scanner::scan_progress(&opts, &active, &progress).map_err(|e| e.to_string())?;
@@ -287,7 +298,7 @@ impl Desktop {
                 }
                 chosen
             };
-            Ok(Event::Scan(s, library, opts.recursive, select))
+            Ok(Event::Scan(s, library, opts.recursive, select, children))
         });
     }
     fn filter(&mut self) {
@@ -372,7 +383,7 @@ impl Desktop {
                     self.status = format!("Fichas actualizadas  {ok}     Pendientes  {pending}")
                 }
                 Event::Tool(output) => self.tool_result(output),
-                Event::Scan(s, library, recursive, select) => {
+                Event::Scan(s, library, recursive, select, children) => {
                     self.scanned_subfolders = recursive;
                     self.library_data.update(library);
                     self.status = format!(
@@ -388,6 +399,7 @@ impl Desktop {
                     self.gaps = model::gaps(&s);
                     self.corrections = vec![String::new(); s.files.len()];
                     self.batch.reset(s.files.len());
+                    self.batch.children = children;
                     self.live = Default::default();
                     self.journal.open = false;
                     self.scan = Some(s);
@@ -864,20 +876,30 @@ impl Desktop {
     }
     fn pick_batch(&mut self) {
         if self.tab == 2 {
-            self.recursive = false;
-            self.start("Eligiendo temporadas", |_, _| {
-                Ok(Event::Seasons(
-                    rfd::FileDialog::new()
-                        .set_title("Elige la serie o varias temporadas")
-                        .pick_folders()
-                        .unwrap_or_default(),
-                ))
+            let test_dir = (self.smoke && std::env::var_os("GESTORMEDIA_PICK_TEST").is_some())
+                .then(|| self.path.clone());
+            self.start("Eligiendo carpeta", move |_, _| {
+                let mut picker = rfd::FileDialog::new().set_title("Elige la carpeta de la serie");
+                if let Some(dir) = test_dir {
+                    picker = picker.set_directory(dir);
+                }
+                Ok(Event::ScanFolder(picker.pick_folder()))
             });
             return;
         }
         self.start("Eligiendo carpeta", |_, _| {
             Ok(Event::ScanFolder(rfd::FileDialog::new().pick_folder()))
         })
+    }
+    fn pick_seasons(&mut self) {
+        self.start("Eligiendo temporadas", |_, _| {
+            Ok(Event::Seasons(
+                rfd::FileDialog::new()
+                    .set_title("Selecciona varias temporadas de la misma serie")
+                    .pick_folders()
+                    .unwrap_or_default(),
+            ))
+        });
     }
     fn recursive_scan(&self) -> bool {
         self.scan.as_ref().is_some_and(|s| {
@@ -1403,7 +1425,12 @@ fn main() -> eframe::Result {
                 if std::env::var_os("GESTORMEDIA_SEASONS_TEST").is_some() {
                     app.tab = 2;
                 }
-                app.scan()
+                if std::env::var_os("GESTORMEDIA_PICK_TEST").is_some() {
+                    app.tab = 2;
+                    app.pick_batch()
+                } else {
+                    app.scan()
+                }
             } else {
                 app.init();
             }

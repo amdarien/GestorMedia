@@ -49,10 +49,12 @@ pub fn scan(
     chosen: &[PathBuf],
     active: &dyn Fn() -> bool,
     progress: &dyn Fn(&Path, usize, usize),
+    children: &mut Vec<(PathBuf, bool)>,
 ) -> Result<(ScanResult, Vec<String>), String> {
     let base = std::path::absolute(root).map_err(|e| e.to_string())?;
     gestormedia_core::shelf::outside(&base).map_err(|e| e.to_string())?;
     let mut folders = Vec::new();
+    children.clear();
     if chosen.is_empty() {
         folders.push(base.clone());
         if base.parent().is_some() {
@@ -67,11 +69,14 @@ pub fn scan(
                     continue;
                 }
                 let (name, season) = model::folder_title(&path.to_string_lossy());
-                if season.is_some() && name.to_lowercase() == expected {
+                let include = season.is_some() && name.to_lowercase() == expected;
+                children.push((path.clone(), include));
+                if include {
                     folders.push(path);
                 }
             }
         }
+        children.sort_by_cached_key(|(path, _)| (number(path).unwrap_or(1000), path.clone()));
     } else {
         let mut seen = HashSet::new();
         for path in chosen {

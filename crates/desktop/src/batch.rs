@@ -1,5 +1,6 @@
 use super::*;
 pub struct Batch {
+    pub children: Vec<(PathBuf, bool)>,
     pub changing: Option<bool>,
     pub done: Option<(usize, bool, u128)>,
     pub nfo: bool,
@@ -19,6 +20,7 @@ pub struct Batch {
 impl Default for Batch {
     fn default() -> Self {
         Self {
+            children: vec![],
             changing: None,
             done: None,
             nfo: true,
@@ -45,6 +47,7 @@ pub fn numbers(name: &str) -> Vec<String> {
 }
 impl Batch {
     pub fn reset(&mut self, n: usize) {
+        self.children.clear();
         self.names = vec![String::new(); n];
         self.limit = n;
         self.notes.clear();
@@ -147,6 +150,9 @@ impl Desktop {
                     },
                 ) {
                     self.pick_batch();
+                }
+                if ui.button("Varias carpetas").clicked() {
+                    self.pick_seasons();
                 }
                 if ui.button("Inicio").clicked() {
                     self.tab = 0;

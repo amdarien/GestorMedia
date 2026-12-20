@@ -658,6 +658,7 @@ fn selected_folders_reset_numbering_and_scope() {
         &dirs[..2],
         &|| true,
         &|_, _, _| {},
+        &mut vec![],
     )
     .unwrap();
     assert_eq!(scopes.len(), 2);
@@ -702,7 +703,7 @@ fn season_list_in_parent_name() {
     }
     let base = root.display().to_string();
     for paths in [&[][..], dirs.as_slice()] {
-        let (scan, _) = seasons::scan(&base, paths, &|| true, &|_, _, _| {}).unwrap();
+        let (scan, _) = seasons::scan(&base, paths, &|| true, &|_, _, _| {}, &mut vec![]).unwrap();
         assert_eq!(scan.files.len(), 23);
         assert_eq!(model::suggested(&scan), "Serie de prueba");
         let mut req = model::request(
@@ -737,4 +738,40 @@ fn season_list_in_parent_name() {
     assert_eq!(model::series_base("Serie 1, 2, 10"), "Serie");
     assert_eq!(model::series_base("Serie 2020"), "Serie 2020");
     assert_eq!(model::series_base("Una, dos"), "Una, dos");
+}
+
+#[test]
+fn picker_detects_seasons_and_lists_other_folders() {
+    let sample = Sample::new();
+    let root = sample.root.join("Serie 1,2");
+    for folder in ["Serie T 1", "Serie T 2", "Extras"] {
+        let dir = root.join(folder);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("01.mpg"), "video").unwrap();
+        fs::write(dir.join("01.nfo"), "nfo").unwrap();
+    }
+    let mut app = Desktop {
+        tab: 2,
+        smoke: true,
+        pattern: "{nombre} S{temp:02}E{cap:02}.{ext}".into(),
+        ..Default::default()
+    };
+    let ctx = Context::default();
+    app.start("Eligiendo carpeta", move |_, _| {
+        Ok(Event::ScanFolder(Some(root)))
+    });
+    for _ in 0..500 {
+        app.poll(&ctx);
+        if app.rx.is_none() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    assert_eq!(app.batch.children.len(), 3);
+    assert_eq!(app.batch.children.iter().filter(|(_, on)| *on).count(), 2);
+    wait_preview(&mut app, &ctx);
+    let p = &app.preview.as_ref().unwrap().1;
+    assert_eq!(p.ready_count, 4);
+    assert_eq!(p.items[0].target_name, "Serie S01E01.mpg");
+    assert_eq!(p.items[2].target_name, "Serie S02E01.mpg");
 }

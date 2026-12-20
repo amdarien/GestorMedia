@@ -607,6 +607,24 @@ impl Desktop {
                         changed |= self.options(ui);
                     });
                 });
+                if !self.batch.children.is_empty(){
+                    let mut selected=None;
+                    ui.menu_button(label(format!("Subcarpetas ({})",self.batch.children.len())),|ui|{
+                        ui.set_width(310.);
+                        ui.strong("Carpetas de la serie");
+                        muted(ui,"Las temporadas detectadas ya están incluidas. Pulsa una carpeta para abrirla por separado.");
+                        ScrollArea::vertical().max_height(185.).show(ui,|ui|{
+                            for (path,included) in &self.batch.children{
+                                let title=path.file_name().unwrap_or_default().to_string_lossy();
+                                if ui.selectable_label(*included,title.as_ref()).clicked(){
+                                    selected=Some(path.clone());ui.close_menu();
+                                }
+                            }
+                        });
+                        if ui.button("Elegir varias carpetas…").clicked(){ui.close_menu(); self.pick_seasons();}
+                    });
+                    if let Some(path)=selected{self.open_seasons(vec![path]);}
+                }else if self.scan.is_some() && ui.button(label("Varias carpetas")).clicked(){self.pick_seasons();}
             });
         });
         changed
@@ -713,13 +731,19 @@ impl Desktop {
             let Some((_, preview)) = &self.preview else {
                 let (r, _) = ui.allocate_exact_size(vec2(w, 92.), Sense::hover());
                 if self.scan.as_ref().is_none_or(|s| s.files.is_empty()) {
-                    let b = Rect::from_center_size(r.center(), vec2(192., 36.));
+                    let b = Rect::from_center_size(r.center() - vec2(82., 0.), vec2(156., 36.));
                     if ui
                         .put(b, Button::new("Elegir carpeta"))
                         .on_hover_text("También puedes arrastrar vídeos o una carpeta")
                         .clicked()
                     {
                         self.pick_batch();
+                    }
+                    if ui
+                        .put(b.translate(vec2(164., 0.)), Button::new("Varias carpetas"))
+                        .clicked()
+                    {
+                        self.pick_seasons();
                     }
                 } else {
                     ui.painter().text(
@@ -1260,6 +1284,12 @@ impl Desktop {
             });
         }
         changed |= self.rules(ui);
+        if n == 0 && !self.batch.children.is_empty() {
+            ui.colored_label(
+                p.warning,
+                "No se detectaron temporadas. Abre Subcarpetas para elegir las carpetas de vídeos.",
+            );
+        }
         if !self.batch.notes.is_empty()
             || conflicts > 0
             || (self.preview.is_some()

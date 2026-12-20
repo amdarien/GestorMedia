@@ -1,5 +1,10 @@
 # Novedades de GestorMedia
 
+## 2.1.5 · Vídeos y archivos asociados
+- En Renombrar, cada vídeo ocupa una fila. Pulsa la flecha para ver sus NFO y subtítulos. Los grupos con conflictos aparecen primero y se abren automáticamente.
+- Pulsa «NFO sin asociar», busca una ficha y elige su vídeo. Revisa el nombre antes de aplicar. Para deshacer el vínculo manual, haz clic derecho sobre el NFO.
+- Los NFO pendientes se conservan con su nombre original. Puedes activar los subtítulos en Opciones.
+
 ## 2.1.4 · Buscador y colores
 - Lupa centrada en todas las secciones. Pulsa para desplegarla o usa Ctrl+K para escribir directamente.
 - Tema, escala y material en la barra inferior. El inspector de Mis discos permite alternar entre derecha, abajo y oculto.

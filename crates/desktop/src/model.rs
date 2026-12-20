@@ -206,17 +206,28 @@ pub fn request(
     }
 }
 
+#[cfg(test)]
 pub fn companions(
     req: &mut RenamePreviewRequest,
     dir: String,
     nfo: bool,
     subs: bool,
     recover: bool,
-) -> Result<usize, String> {
+) -> Result<Vec<String>, String> {
+    companions_with_links(req, dir, nfo, subs, recover, &BTreeMap::new())
+}
+pub fn companions_with_links(
+    req: &mut RenamePreviewRequest,
+    dir: String,
+    nfo: bool,
+    subs: bool,
+    recover: bool,
+    links: &BTreeMap<String, String>,
+) -> Result<Vec<String>, String> {
     use gestormedia_core::scanner::{scan_directory, ScanOptions};
     use std::collections::HashMap;
     if !nfo && !subs {
-        return Ok(0);
+        return Ok(vec![]);
     }
     let mut extensions = Vec::new();
     if subs {
@@ -250,7 +261,13 @@ pub fn companions(
         }
     }
     let mut grouped = HashMap::<usize, Vec<RenameItemInput>>::new();
-    let mut unmatched = 0;
+    let mut unmatched = Vec::new();
+    let paths: HashMap<_, _> = req
+        .items
+        .iter()
+        .enumerate()
+        .map(|(i, v)| (v.source_path.as_str(), i))
+        .collect();
     let single_season = episodes
         .keys()
         .map(|k| k.0)
@@ -305,7 +322,7 @@ pub fn companions(
             link = Some((ids[0], f.file_name[pos..].to_string()));
             break;
         }
-        if recover && is_nfo && link.is_none() {
+        if is_nfo && link.is_none() && (recover || links.contains_key(&f.file_name)) {
             let base = f
                 .stem
                 .rsplit_once('.')
@@ -316,20 +333,26 @@ pub fn companions(
                     )
                 })
                 .map_or(f.stem.as_str(), |(base, _)| base);
+            let manual = links
+                .get(&f.file_name)
+                .and_then(|path| paths.get(path.as_str()))
+                .copied();
             let key = if EP.is_match(base) && f.detected.season.is_some() {
                 f.detected.season.zip(f.detected.episode)
             } else {
                 single_season.zip(SIMPLE.captures(base).and_then(|m| m[1].parse().ok()))
             };
-            if let Some(ids) = key
-                .and_then(|k| episodes.get(&k))
-                .filter(|ids| ids.len() == 1)
-            {
-                link = Some((ids[0], f.file_name[base.len()..].to_owned()));
+            if let Some(i) = manual.or_else(|| {
+                key.filter(|_| recover)
+                    .and_then(|k| episodes.get(&k))
+                    .filter(|ids| ids.len() == 1)
+                    .map(|ids| ids[0])
+            }) {
+                link = Some((i, f.file_name[base.len()..].to_owned()));
             }
         }
         if is_nfo && link.is_none() {
-            unmatched += 1;
+            unmatched.push(f.file_name.clone());
         }
         if let Some((i, tail)) = link {
             let video = &req.items[i];

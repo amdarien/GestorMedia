@@ -8,13 +8,13 @@ pub struct Batch {
     pub limit: usize,
     pub error: String,
     pub conflicts: Vec<usize>,
-    pub order: Vec<usize>,
+
     pub notes: Vec<PathBuf>,
     pub scroll_top: bool,
     pub divert: Option<usize>,
     pub only_conflicts: bool,
     pub summary: String,
-    pub unmatched: usize,
+    pub unmatched: Vec<String>,
 }
 impl Default for Batch {
     fn default() -> Self {
@@ -27,13 +27,13 @@ impl Default for Batch {
             limit: 1,
             error: String::new(),
             conflicts: Vec::new(),
-            order: vec![],
+
             notes: vec![],
             scroll_top: false,
             divert: None,
             only_conflicts: false,
             summary: String::new(),
-            unmatched: 0,
+            unmatched: vec![],
         }
     }
 }
@@ -49,13 +49,13 @@ impl Batch {
         self.limit = n;
         self.notes.clear();
         self.divert = None;
-        self.order.clear();
+
         self.done = None;
         self.recover = false;
         self.conflicts.clear();
         self.only_conflicts = false;
         self.summary.clear();
-        self.unmatched = 0;
+        self.unmatched.clear();
         self.error.clear();
     }
     pub fn preview(&mut self, p: &RenamePreviewResult) {
@@ -83,19 +83,12 @@ impl Batch {
                 _ => self.conflicts.push(i),
             }
         }
-        self.order.clone_from(&self.conflicts);
         self.scroll_top = !self.conflicts.is_empty();
-        self.order
-            .extend(p.items.iter().enumerate().filter_map(|(i, v)| {
-                matches!(
-                    v.status,
-                    renamer::PreviewStatus::Ready
-                        | renamer::PreviewStatus::Disabled
-                        | renamer::PreviewStatus::Unchanged
-                )
-                .then_some(i)
-            }));
-        self.summary = format!("{videos} vídeos   ·   {notes} NFO   ·   {subs} subtítulos");
+        self.summary = format!(
+            "{videos} vídeo{}   ·   {notes} NFO   ·   {subs} subtítulo{}",
+            if videos == 1 { "" } else { "s" },
+            if subs == 1 { "" } else { "s" }
+        );
     }
 }
 impl Desktop {

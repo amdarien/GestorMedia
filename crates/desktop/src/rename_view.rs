@@ -1,4 +1,7 @@
 use super::*;
+#[path = "rename_groups.rs"]
+pub(super) mod groups;
+use groups::Groups;
 use renamer::PreviewStatus::*;
 const SERIES: &str = "{nombre} S{temp:02}E{cap:02}.{ext}";
 const MOVIE: &str = "{nombre} ({año}).{ext}";
@@ -7,13 +10,16 @@ pub struct Live {
     pending: Option<mpsc::Receiver<Result<Event, String>>>,
     due: Option<Instant>,
     pub failed: bool,
+    relink: bool,
+    groups: Groups,
     owner: Vec<usize>,
     edit: Option<usize>,
     custom: bool,
     stale: bool,
 }
 impl Live {
-    pub fn index(&mut self, req: &RenamePreviewRequest) {
+    pub fn index(&mut self, req: &RenamePreviewRequest, p: &RenamePreviewResult) {
+        self.groups.index(req, p);
         let mut next = 0;
         self.owner = req
             .items
@@ -182,7 +188,14 @@ impl Desktop {
                 match result {
                     Ok(Event::Preview(req, p, n, notes)) => {
                         self.batch.notes = notes;
-                        self.live.index(&req);
+                        self.live.index(&req, &p);
+                        if self.smoke && std::env::var_os("GESTORMEDIA_GROUP_TEST").is_some() {
+                            self.live.groups.expanded.insert(0);
+                            self.live.groups.rebuild(&p);
+                            if !n.is_empty() && std::env::var_os("GESTORMEDIA_NFO_TEST").is_some() {
+                                self.live.groups.show();
+                            }
+                        }
                         self.batch.preview(&p);
                         self.batch.unmatched = n;
                         self.preview = Some((req, p));
@@ -244,21 +257,27 @@ impl Desktop {
             }
         }
         let dir = scan.directory.clone();
+        let links = self.live.groups.links.clone();
         let write_notes = self.prefs.write_gaps;
-        let (nfo, subs, recover) = (self.batch.nfo, self.subtitles, self.batch.recover);
+        let (nfo, subs, recover) = (
+            self.batch.nfo,
+            self.subtitles || (self.smoke && std::env::var_os("GESTORMEDIA_GROUP_TEST").is_some()),
+            self.batch.recover,
+        );
         let (tx, rx) = mpsc::channel();
         self.live.pending = Some(rx);
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let result = model::companions(&mut req, dir, nfo, subs, recover).map(|n| {
-                let p = renamer::build_preview(&req);
-                let notes = if write_notes {
-                    gestormedia_core::history::missing_notes(&req, &p)
-                } else {
-                    vec![]
-                };
-                Event::Preview(Box::new(req), p, n, notes)
-            });
+            let result = model::companions_with_links(&mut req, dir, nfo, subs, recover, &links)
+                .map(|n| {
+                    let p = renamer::build_preview(&req);
+                    let notes = if write_notes {
+                        gestormedia_core::history::missing_notes(&req, &p)
+                    } else {
+                        vec![]
+                    };
+                    Event::Preview(Box::new(req), p, n, notes)
+                });
             let _ = tx.send(result);
             ctx.request_repaint();
         });
@@ -630,7 +649,7 @@ impl Desktop {
         let w = ui.available_width() - 2.;
         let small = w < 630.;
         let pad = if small { 8. } else { 16. };
-        let a = if small { 37. } else { 65. };
+        let a = if small { 75. } else { 96. };
         let status = if small { 77. } else { 110. };
         let mid = (w + a - status) / 2.;
         let row_h = if p.compact { 34. } else { 41. };
@@ -660,7 +679,7 @@ impl Desktop {
                 p.deep.gamma_multiply(0.75),
             );
             for (offset, caption) in [
-                (pad, "EP."),
+                (pad + 34., "EP."),
                 (a, "NOMBRE ACTUAL"),
                 (mid + 20., "NUEVO NOMBRE"),
                 (w - pad - 50., "ESTADO"),
@@ -705,8 +724,9 @@ impl Desktop {
             let len = if self.batch.only_conflicts {
                 self.batch.conflicts.len()
             } else {
-                preview.items.len()
+                self.live.groups.rows.len()
             };
+            let mut toggle = None;
             let max = ui
                 .available_height()
                 .max(150.)
@@ -721,16 +741,78 @@ impl Desktop {
                 len,
                 |ui, range| {
                     for row in range {
-                        let i = self.batch.order[row];
+                        let i = if self.batch.only_conflicts {
+                            self.batch.conflicts[row]
+                        } else {
+                            self.live.groups.rows[row]
+                        };
+                        let owner = self.live.owner[i];
+                        let start = self.live.groups.starts[owner];
+                        let count = self.live.groups.starts[owner + 1] - start - 1;
+                        let child = i != start;
+                        let grouped = !child && count > 0 && !self.batch.only_conflicts;
                         let item = &preview.items[i];
-                        let (r, res) = ui
-                            .allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
+                        let (r, _) = ui
+                            .allocate_exact_size(vec2(ui.available_width(), row_h), Sense::hover());
+                        let mut body = r;
+                        if grouped {
+                            body.min.x += pad + 33.;
+                            let hit = Rect::from_min_max(r.min, pos2(body.min.x, r.bottom()));
+                            let btn =
+                                ui.interact(hit, ui.id().with(("attachments", i)), Sense::click());
+                            let expanded = self.live.groups.expanded.contains(&owner);
+                            let hint = format!(
+                                "{} {} anexo{}",
+                                if expanded { "Ocultar" } else { "Mostrar" },
+                                count,
+                                if count == 1 { "" } else { "s" }
+                            );
+                            btn.widget_info(|| {
+                                WidgetInfo::labeled(WidgetType::Button, true, &hint)
+                            });
+                            let pen = ui.painter();
+                            let c = pos2(r.left() + pad + 13., r.center().y);
+                            pen.rect_filled(
+                                Rect::from_center_size(c, vec2(32., 24.)),
+                                6.,
+                                if btn.hovered() || btn.has_focus() {
+                                    p.high
+                                } else {
+                                    p.selected
+                                },
+                            );
+                            let arrow = if expanded {
+                                [vec2(-4., -2.), vec2(0., 2.), vec2(4., -2.)]
+                            } else {
+                                [vec2(-2., -4.), vec2(2., 0.), vec2(-2., 4.)]
+                            };
+                            pen.add(Shape::line(
+                                arrow.map(|v| c + v - vec2(7., 0.)).to_vec(),
+                                Stroke::new(1.5_f32, p.accent),
+                            ));
+                            pen.text(
+                                c + vec2(6., 0.),
+                                Align2::CENTER_CENTER,
+                                count.to_string(),
+                                FontId::monospace(12.),
+                                p.accent,
+                            );
+                            if btn
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .on_hover_text(hint)
+                                .clicked()
+                            {
+                                toggle = Some(owner);
+                            }
+                        }
+                        let res =
+                            ui.interact(body, ui.id().with(("rename-row", i)), Sense::click());
                         let pen = ui.painter();
                         let x = r.left();
                         let y = r.center().y;
                         if res.hovered() || (p.alternate && row % 2 == 1) {
                             pen.rect_filled(
-                                r,
+                                body,
                                 0.,
                                 if res.hovered() {
                                     p.high
@@ -757,13 +839,27 @@ impl Desktop {
                         } else {
                             p.accent
                         };
-                        text(
-                            pen,
-                            x + pad,
-                            y,
-                            &format!("{:02}", item.effective_episode),
-                            c,
-                        );
+                        if child {
+                            let kind = if item.source_name.to_lowercase().ends_with(".nfo") {
+                                "NFO"
+                            } else {
+                                "SUB"
+                            };
+                            let corner = pos2(x + pad + 13., y);
+                            pen.add(Shape::line(
+                                vec![corner - vec2(0., 11.), corner, corner + vec2(11., 0.)],
+                                Stroke::new(1.25_f32, p.dim),
+                            ));
+                            text(pen, x + pad + 34., y, kind, p.dim);
+                        } else {
+                            text(
+                                pen,
+                                x + pad + 34.,
+                                y,
+                                &format!("{:02}", item.effective_episode),
+                                c,
+                            );
+                        }
                         let draw = |l: f32, end: f32, name: &str, highlight: bool| {
                             let bounds =
                                 Rect::from_min_max(pos2(x + l, r.top()), pos2(x + end, r.bottom()));
@@ -855,9 +951,20 @@ impl Desktop {
                         );
                         pen.rect_filled(badge, 5., ink.gamma_multiply(0.15));
                         pen.galley(badge.center() - tag.size() / 2., tag, ink);
-                        if row < self.batch.conflicts.len() && item.status != MissingSource {
+                        let manual =
+                            child && self.live.groups.links.contains_key(&item.source_name);
+                        if manual || (Groups::conflict(preview, i) && item.status != MissingSource)
+                        {
                             res.context_menu(|ui| {
-                                if ui.button("Mover a la carpeta Error…").clicked() {
+                                if manual && ui.button("Desvincular NFO").clicked() {
+                                    self.live.groups.links.remove(&item.source_name);
+                                    self.live.relink = true;
+                                    ui.close_menu();
+                                }
+                                if Groups::conflict(preview, i)
+                                    && item.status != MissingSource
+                                    && ui.button("Mover a la carpeta Error…").clicked()
+                                {
                                     self.batch.divert = Some(i);
                                     ui.close_menu();
                                 }
@@ -871,6 +978,9 @@ impl Desktop {
                                 if let Some(m) = &item.message {
                                     ui.label(m);
                                 }
+                                if manual {
+                                    ui.label("Clic derecho para desvincular este NFO.");
+                                }
                                 ui.label("Haz clic para editar el vídeo y sus archivos asociados.");
                             })
                             .clicked()
@@ -880,6 +990,12 @@ impl Desktop {
                     }
                 },
             );
+            if let Some(owner) = toggle {
+                if !self.live.groups.expanded.remove(&owner) {
+                    self.live.groups.expanded.insert(owner);
+                }
+                self.live.groups.rebuild(preview);
+            }
         });
     }
     fn edit_row(&mut self, ctx: &Context) -> bool {
@@ -1084,7 +1200,7 @@ impl Desktop {
         if !self.batch.notes.is_empty()
             || conflicts > 0
             || (self.preview.is_some()
-                && (self.batch.unmatched > 0
+                && (!self.batch.unmatched.is_empty()
                     || ready == 0
                     || self
                         .preview
@@ -1097,11 +1213,20 @@ impl Desktop {
                     ui.toggle_value(&mut self.batch.only_conflicts, "Solo conflictos");
                     muted(ui, "Clic para corregir · Clic derecho para mover a Error");
                 }
-                if self.batch.unmatched > 0 {
-                    ui.colored_label(
-                        p.warning,
-                        format!("{} NFO sin asociar", self.batch.unmatched),
-                    );
+                if !self.batch.unmatched.is_empty() {
+                    if ui
+                        .button(
+                            RichText::new(format!(
+                                "{} NFO sin asociar",
+                                self.batch.unmatched.len()
+                            ))
+                            .color(p.warning),
+                        )
+                        .on_hover_text("Ver archivos y asociarlos a vídeos")
+                        .clicked()
+                    {
+                        self.live.groups.show();
+                    }
                 }
                 if let Some(path) = self.batch.notes.first() {
                     ui.colored_label(
@@ -1127,6 +1252,13 @@ impl Desktop {
             });
         }
         self.table(ui);
+        changed |= std::mem::take(&mut self.live.relink);
+        if let Some(scan) = &self.scan {
+            changed |= self
+                .live
+                .groups
+                .dialog(ui.ctx(), &self.batch, scan, &self.selected);
+        }
         changed |= self.edit_row(ui.ctx());
         self.preview_tick(ui.ctx(), changed);
         if apply

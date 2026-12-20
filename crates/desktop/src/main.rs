@@ -89,7 +89,7 @@ enum Event {
     Preview(
         Box<RenamePreviewRequest>,
         RenamePreviewResult,
-        usize,
+        Vec<String>,
         Vec<PathBuf>,
     ),
     Diverted(Option<usize>, String, Option<store::Update>),
@@ -368,7 +368,7 @@ impl Desktop {
                     self.batch.notes = notes;
                     self.batch.unmatched = unmatched;
                     self.batch.error.clear();
-                    self.live.index(&req);
+                    self.live.index(&req, &p);
                     self.batch.preview(&p);
                     self.status = format!(
                         "{} listos   ·   {} conflictos   ·   {} sin cambios",

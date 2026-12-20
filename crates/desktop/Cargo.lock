@@ -917,7 +917,7 @@ dependencies = [
 
 [[package]]
 name = "gestormedia-desktop"
-version = "2.1.4"
+version = "2.1.5"
 dependencies = [
  "base64",
  "eframe",

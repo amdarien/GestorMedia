@@ -233,7 +233,9 @@ fn recover_numbered_notes_only_in_one_season() {
     }
     let mut r = s.req();
     assert_eq!(
-        model::companions(&mut r, s.dir.display().to_string(), true, false, true).unwrap(),
+        model::companions(&mut r, s.dir.display().to_string(), true, false, true)
+            .unwrap()
+            .len(),
         1
     );
     let p = build_preview(&r);
@@ -381,7 +383,9 @@ fn error_first_and_reversible() {
     let p = build_preview(&req);
     let mut b = batch::Batch::default();
     b.preview(&p);
-    assert_eq!(b.order, vec![1, 2, 0]);
+    let mut groups = rename_view::groups::Groups::default();
+    groups.index(&req, &p);
+    assert_eq!(groups.rows, vec![1, 2, 0]);
     assert_eq!(b.conflicts.len(), 2);
     let mut db = s.db();
     let dest = db.to_error(&req.items[1]).unwrap();
@@ -430,4 +434,141 @@ fn numbered_title_gap() {
         gestormedia_core::history::missing_notes(&r, &p),
         vec![s.dir.join("Tiro de Gracia S01E04.txt")]
     );
+}
+#[test]
+fn collapsed_groups_and_manual_nfo_round_trip() {
+    let s = Sample::new();
+    for file in [
+        "116 Familia.mpg",
+        "116 Familia.nfo",
+        "116 Familia.es.srt",
+        "117 Familia.mpg",
+        "Otra.es.NFO",
+        "tvshow.nfo",
+    ] {
+        s.add(file);
+    }
+    let mut req = s.req();
+    let pending =
+        model::companions(&mut req, s.dir.display().to_string(), true, true, false).unwrap();
+    assert_eq!(pending, ["Otra.es.NFO"]);
+    let p = build_preview(&req);
+    let mut groups = rename_view::groups::Groups::default();
+    groups.index(&req, &p);
+    assert_eq!(groups.rows, [0, 3]);
+    groups.expanded.insert(0);
+    groups.rebuild(&p);
+    assert_eq!(groups.rows, [0, 1, 2, 3]);
+    groups.expanded.clear();
+    groups.rebuild(&p);
+    assert_eq!(groups.rows, [0, 3]);
+    let mut req = s.req();
+    groups
+        .links
+        .insert(pending[0].clone(), req.items[1].source_path.clone());
+    assert!(model::companions_with_links(
+        &mut req,
+        s.dir.display().to_string(),
+        true,
+        true,
+        false,
+        &groups.links
+    )
+    .unwrap()
+    .is_empty());
+    let p = build_preview(&req);
+    assert!(p.can_apply);
+    assert!(p.items[4].target_name.ends_with(".es.NFO"));
+    assert_eq!(p.items[4].effective_episode, p.items[3].effective_episode);
+    let mut db = s.db();
+    let done = db.apply_checked(&req, Some(&p)).unwrap();
+    assert_eq!(
+        fs::read_to_string(&p.items[4].target_path).unwrap(),
+        "Otra.es.NFO"
+    );
+    db.undo(&done.batch.batch_id).unwrap();
+    for i in p.items {
+        assert!(PathBuf::from(i.source_path).is_file());
+    }
+}
+#[test]
+fn conflicting_attachment_expands_its_group_first() {
+    let s = Sample::new();
+    for file in ["A 1x01.mpg", "B 1x02.mpg", "B 1x02.nfo", "Otra.nfo"] {
+        s.add(file);
+    }
+    let mut req = s.req();
+    let mut groups = rename_view::groups::Groups::default();
+    groups
+        .links
+        .insert("Otra.nfo".into(), req.items[1].source_path.clone());
+    model::companions_with_links(
+        &mut req,
+        s.dir.display().to_string(),
+        true,
+        true,
+        false,
+        &groups.links,
+    )
+    .unwrap();
+    let p = build_preview(&req);
+    assert!(!p.can_apply);
+    groups.index(&req, &p);
+    assert_eq!(groups.rows, [1, 2, 3, 0]);
+    assert_eq!(p.conflict_count, 2);
+}
+#[test]
+fn nfo_picker_keyboard_and_search() {
+    use eframe::egui::Event as Input;
+    let s = Sample::new();
+    s.add("Uno 1x01.mpg");
+    s.add("Dos 1x02.mpg");
+    s.add("Otro.nfo");
+    s.add("Ficha.nfo");
+    let mut app = live_app(&s);
+    let ctx = Context::default();
+    wait_preview(&mut app, &ctx);
+    let scan = app.scan.as_ref().unwrap();
+    let mut g = rename_view::groups::Groups::default();
+    g.show();
+    let frame = |g: &mut rename_view::groups::Groups, events| {
+        let mut changed = false;
+        let _ = ctx.run(
+            RawInput {
+                events,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(560., 530.))),
+                ..Default::default()
+            },
+            |ctx| {
+                changed |= g.dialog(ctx, &app.batch, scan, &app.selected);
+            },
+        );
+        changed
+    };
+    for _ in 0..3 {
+        frame(&mut g, vec![]);
+    }
+    let key = |key| {
+        [true, false]
+            .map(|pressed| Input::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            })
+            .to_vec()
+    };
+    for q in ["Otro", "Uno"] {
+        frame(&mut g, vec![]);
+        frame(&mut g, vec![Input::Text(q.into())]);
+        frame(&mut g, key(Key::Tab));
+        frame(&mut g, vec![]);
+        frame(&mut g, key(Key::Enter));
+    }
+    assert_eq!(
+        g.links.get("Otro.nfo"),
+        Some(&s.dir.join("Uno 1x01.mpg").display().to_string())
+    );
+    assert!(!g.open);
 }

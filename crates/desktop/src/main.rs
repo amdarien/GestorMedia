@@ -1114,15 +1114,15 @@ impl eframe::App for Desktop {
                             r.center(),
                             4.,
                             if self.batch.error.is_empty() {
-                                Color32::from_rgb(16, 185, 129)
+                                palette().ok
                             } else {
                                 palette().error
                             },
                         );
                         let w = ui.available_width() - 28.;
-                        let wide = w > 700.;
+                        let wide = w > 340.;
                         ui.allocate_ui_with_layout(
-                            vec2(if wide { w - 210. } else { w }, 18.),
+                            vec2(if wide { w - 280. } else { w }, 18.),
                             Layout::left_to_right(Align::Center),
                             |ui| {
                                 ui.add(
@@ -1140,12 +1140,23 @@ impl eframe::App for Desktop {
                                     "obsidian" => "Obsidian",
                                     "charcoal" => "Charcoal",
                                     "fjord" => "Fjord",
+                                    "deep-tide" => "Deep Tide",
+                                    "carbon" => "Carbon",
+                                    "glacier" => "Glacier",
                                     _ => "Papel",
                                 };
                                 ui.label(
                                     RichText::new(format!(
-                                        "{theme} Desktop · {}%",
-                                        self.prefs.appearance.ui_scale_percent
+                                        "{theme} Desktop · {}% · {}",
+                                        (ctx.zoom_factor() * 100.).round(),
+                                        if !self.backdrop {
+                                            "Sólido"
+                                        } else if self.prefs.appearance.backdrop_material == "mica"
+                                        {
+                                            "Mica"
+                                        } else {
+                                            "Acrílico"
+                                        }
                                     ))
                                     .monospace()
                                     .size(12.)
@@ -1317,6 +1328,12 @@ fn main() -> eframe::Result {
             };
             if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--smoke")) {
                 app.smoke = true;
+                if std::env::var_os("GESTORMEDIA_RED_TEST").is_some() {
+                    app.prefs.appearance.accent_color = "#ff3333".into();
+                }
+                if std::env::var_os("GESTORMEDIA_PAPER_TEST").is_some() {
+                    app.prefs.appearance.theme_preset = "paper".into();
+                }
                 app.path = std::env::args_os()
                     .nth(2)
                     .unwrap()

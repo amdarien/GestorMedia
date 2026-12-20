@@ -1,5 +1,11 @@
 # Novedades de GestorMedia
 
+## 2.1.4 · Buscador y colores
+- Lupa centrada en todas las secciones. Pulsa para desplegarla o usa Ctrl+K para escribir directamente.
+- Tema, escala y material en la barra inferior. El inspector de Mis discos permite alternar entre derecha, abajo y oculto.
+- Acento coordinado con los fondos, doce colores personalizables por tema y ajuste automático del contraste.
+- Movimiento sutil en Inspector y Revisar. Desactívalo desde Apariencia y ajustes → Animaciones.
+
 ## 2.1.3 · Conflictos y capítulos pendientes
 - Los conflictos aparecen primero. El menú del botón derecho permite mover el archivo a Error y deshacer desde Historial.
 - Los capítulos ausentes entre episodios conocidos pueden generar avisos TXT al confirmar el lote. Puedes desactivar esta opción en Renombrar.

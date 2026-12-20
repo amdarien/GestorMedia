@@ -7,6 +7,7 @@ pub struct AppearanceSettings {
     pub theme_preset: String,
     pub backdrop_material: String,
     pub accent_color: String,
+    pub overrides: BTreeMap<String, String>,
     pub ui_scale_percent: u16,
     pub text_size_percent: u16,
     pub density: String,
@@ -25,6 +26,7 @@ impl Default for AppearanceSettings {
             theme_preset: "obsidian".into(),
             backdrop_material: "solid".into(),
             accent_color: "#14B8A6".into(),
+            overrides: BTreeMap::new(),
             ui_scale_percent: 100,
             text_size_percent: 100,
             density: "comfortable".into(),
@@ -97,7 +99,7 @@ impl AppearanceSettings {
             .ok()
             .filter(|c| c.a() == 255 && *c != rgb(0x14b8a6));
         let accent = custom.unwrap_or(pair(0x4fdbc8, 0x006b5f));
-        Self::finish(
+        self.finish(
             StyleColors {
                 light,
                 bg: rgb(bg),
@@ -112,7 +114,7 @@ impl AppearanceSettings {
                 accent,
                 on: pair(0x003731, 0xffffff),
                 warning: pair(0xffb59e, 0x9b4426),
-                ok: pair(0x4fdbc8, 0x006b5f),
+                ok: pair(0x10b981, 0x006b5f),
                 error: pair(0xffb4ab, 0xba1a1a),
                 compact: self.density == "compact",
                 alternate: self.alternating_row_colors,
@@ -121,16 +123,106 @@ impl AppearanceSettings {
             custom,
         )
     }
-    fn finish(mut p: StyleColors, custom: Option<Color32>) -> StyleColors {
+    fn finish(&self, mut p: StyleColors, custom: Option<Color32>) -> StyleColors {
+        let color = |key: &str| {
+            self.overrides
+                .get(&format!("{}-{key}", self.theme_preset))
+                .and_then(|v| Color32::from_hex(v).ok())
+                .filter(|c| c.a() == 255)
+        };
         if let Some(c) = custom {
-            p.on = if (299 * c.r() as u32 + 587 * c.g() as u32 + 114 * c.b() as u32) > 142000 {
-                Color32::BLACK
-            } else {
-                Color32::WHITE
+            let tint = |base: Color32, n: f32| {
+                let v = ((base.r() as u16 + base.g() as u16 + base.b() as u16) / 3) as u8;
+                mix(Color32::from_gray(v), c, n)
+            };
+            p.bg = tint(p.bg, 0.035);
+            p.deep = tint(p.deep, 0.025);
+            p.low = tint(p.low, 0.055);
+            p.card = tint(p.card, 0.06);
+            p.high = tint(p.high, 0.08);
+            p.text = tint(p.text, 0.02);
+            p.dim = tint(p.dim, 0.065);
+            p.line = tint(p.line, 0.14);
+            p.selected = mix(p.card, c, if p.light { 0.12 } else { 0.17 });
+        }
+        let bg = |key: &str, base: Color32| color(key).map_or(base, |c| bound(c, p.light));
+        p.bg = bg("bg", p.bg);
+        p.deep = bg("deep", p.deep);
+        p.low = bg("low", p.low);
+        p.card = bg("card", p.card);
+        p.high = bg("high", p.high);
+        p.selected = bg("selected", p.selected);
+        p.line = color("line").unwrap_or(p.line);
+        let surfaces = [p.bg, p.deep, p.low, p.card, p.high, p.selected];
+        let ink = if p.light {
+            Color32::BLACK
+        } else {
+            Color32::WHITE
+        };
+        let readable = |mut c: Color32| {
+            for _ in 0..24 {
+                if surfaces.iter().all(|bg| contrast(c, *bg) >= 4.5) {
+                    break;
+                }
+                c = mix(c, ink, 0.1);
             }
+            c
+        };
+        if custom.is_some() || !self.overrides.is_empty() {
+            p.text = readable(color("text").unwrap_or(p.text));
+            p.dim = readable(color("dim").unwrap_or(p.dim));
+            p.accent = readable(p.accent);
+            p.ok = readable(color("ok").unwrap_or(if custom.is_some() { p.accent } else { p.ok }));
+            p.warning = readable(color("warning").unwrap_or(p.warning));
+            p.error = readable(color("error").unwrap_or(p.error));
+            p.on = if contrast(p.accent, Color32::WHITE) > contrast(p.accent, Color32::BLACK) {
+                Color32::WHITE
+            } else {
+                Color32::BLACK
+            };
         }
         p
     }
+}
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let blend = |x: u8, y: u8| ((x as f32) * (1. - t) + y as f32 * t).round() as u8;
+    Color32::from_rgb(
+        blend(a.r(), b.r()),
+        blend(a.g(), b.g()),
+        blend(a.b(), b.b()),
+    )
+}
+fn luminance(c: Color32) -> f32 {
+    let linear = |x: u8| {
+        let x = x as f32 / 255.;
+        if x <= 0.04045 {
+            x / 12.92
+        } else {
+            ((x + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(c.r()) + 0.7152 * linear(c.g()) + 0.0722 * linear(c.b())
+}
+fn contrast(a: Color32, b: Color32) -> f32 {
+    let x = luminance(a);
+    let y = luminance(b);
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+fn bound(mut c: Color32, light: bool) -> Color32 {
+    for _ in 0..20 {
+        if light {
+            if luminance(c) >= 0.57 {
+                break;
+            }
+            c = mix(c, Color32::WHITE, 0.15);
+        } else {
+            if luminance(c) <= 0.085 {
+                break;
+            }
+            c = mix(c, Color32::BLACK, 0.15);
+        }
+    }
+    c
 }
 thread_local! {static COLORS:Cell<StyleColors>=Cell::new(AppearanceSettings::default().colors());}
 pub fn palette() -> StyleColors {
@@ -349,6 +441,28 @@ impl Desktop {
                     a.accent_color = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
                 }
             });
+            CollapsingHeader::new("Personalizar colores").default_open(self.smoke&&std::env::var_os("GESTORMEDIA_COLORS_TEST").is_some()).show(ui,|ui|{
+                muted(ui,"El acento combina automáticamente con los fondos. Ajusta cada color de este tema y se conservará el contraste del texto.");
+                let t=a.colors();
+                let columns=(ui.available_width()/202.).floor().max(1.) as usize;
+                Grid::new("color-options").num_columns(columns).show(ui,|ui|{
+                    let mut column=0;
+                    for (key,name,c)in [("bg","Fondo",t.bg),("low","Barra lateral",t.low),("deep","Barras y campos",t.deep),("card","Tarjetas",t.card),("high","Botones",t.high),("selected","Selección",t.selected),("line","Bordes",t.line),("text","Texto",t.text),("dim","Texto secundario",t.dim),("ok","Correcto",t.ok),("warning","Avisos",t.warning),("error","Errores",t.error)]{
+                        let k=format!("{}-{key}",a.theme_preset);
+                        let raw=a.overrides.get(&k).and_then(|s|Color32::from_hex(s).ok()).unwrap_or(c);
+                        let mut rgb=[raw.r(),raw.g(),raw.b()];
+                        ui.allocate_ui_with_layout(vec2(192.,32.),Layout::left_to_right(Align::Center),|ui|{
+                            if ui.color_edit_button_srgb(&mut rgb).changed(){a.overrides.insert(k.clone(),format!("#{:02x}{:02x}{:02x}",rgb[0],rgb[1],rgb[2]));}
+                            ui.label(name);
+                            if a.overrides.contains_key(&k)&&ui.small_button("×").on_hover_text("Volver al color automático").clicked(){a.overrides.remove(&k);}
+                        });column+=1;if column%columns==0{ui.end_row();}
+                    }
+                });
+                if ui.button("Restablecer colores").clicked(){
+                    a.accent_color=AppearanceSettings::default().accent_color;
+                    let prefix=format!("{}-",a.theme_preset);a.overrides.retain(|k,_|!k.starts_with(&prefix));
+                }
+            });
             if !self.backdrop && a.backdrop_material != "solid" {
                 muted(
                     ui,
@@ -374,4 +488,34 @@ impl Desktop {
 }
 fn ctx_limited(ui: &Ui, a: &AppearanceSettings) -> bool {
     ui.ctx().zoom_factor() + 0.01 < a.ui_scale_percent as f32 / 100.
+}
+#[test]
+fn palette_contrast_and_saved_colors() {
+    for theme in [
+        "paper",
+        "obsidian",
+        "fjord",
+        "glacier",
+        "carbon",
+        "deep-tide",
+        "charcoal",
+    ] {
+        let mut a = AppearanceSettings {
+            theme_preset: theme.into(),
+            accent_color: "#ff0000".into(),
+            ..Default::default()
+        };
+        let p = a.colors();
+        assert!(p.selected.r() > p.selected.g());
+        a.overrides.insert(format!("{theme}-bg"), "#1d1832".into());
+        let t: AppearanceSettings =
+            serde_json::from_str(&serde_json::to_string(&a).unwrap()).unwrap();
+        let p = t.colors();
+        for bg in [p.bg, p.card, p.low, p.selected, p.deep, p.high] {
+            for fg in [p.text, p.dim, p.accent] {
+                assert!(contrast(fg, bg) >= 4.5);
+            }
+        }
+        assert!(contrast(p.on, p.accent) >= 4.5);
+    }
 }

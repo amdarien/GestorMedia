@@ -2,6 +2,8 @@ use super::*;
 #[derive(Default)]
 pub struct Chrome {
     open: bool,
+    instant: bool,
+    bounds: Option<Rect>,
     path_input: String,
     logo: Option<TextureHandle>,
     query: String,
@@ -87,6 +89,10 @@ impl Desktop {
     }
     pub fn top_bar(&mut self, ctx: &Context, busy: bool) {
         let p = palette();
+        if self.smoke && std::env::var_os("GESTORMEDIA_SEARCH_TEST").is_some() {
+            self.shell.open = true;
+            self.shell.instant = true;
+        }
         let available = !busy
             && self.confirm.is_none()
             && self.tools.confirm.is_none()
@@ -118,6 +124,7 @@ impl Desktop {
                 {
                     if name == "Comandos" {
                         self.shell.open = true;
+                        self.shell.instant = true;
                         self.shell.query.clear();
                         self.shell.index = 0;
                     } else if let Some(i) = TABS.iter().position(|t| *t == name) {
@@ -136,11 +143,17 @@ impl Desktop {
             )
             .show(ctx, |ui| {
                 let width = window::title_bar(ui, self.mutating);
-                let mut rect = ui.max_rect();
-                rect.max.x = width;
-                let mut bar = ui.new_child(UiBuilder::new().max_rect(rect));
+                let center=ctx.screen_rect().center().x;
+                let duration=if self.prefs.motion && !self.shell.instant{0.2}else{0.};
+                let fraction=ctx.animate_bool_with_time_and_easing(Id::new("search-open"),self.shell.open,duration,|x|1.-(1.-x).powi(3));
+                let limit=((width-center-14.)*2.).clamp(156.,486.);
+                let capsule=Rect::from_center_size(pos2(center,24.),vec2(36.+(limit-36.)*fraction,36.));
+                let mut rect=ui.max_rect();
+                rect.max.x=capsule.left()-12.;
+                let mut bar=ui.new_child(UiBuilder::new().max_rect(rect));
                 bar.set_clip_rect(rect);
-                bar.horizontal_centered(|ui| {
+                bar.horizontal_centered(|ui|{
+                    let width=rect.width()*2.;
                     ui.add_enabled_ui(!busy, |ui| {
                         let (r, res) = ui.allocate_exact_size(vec2(32., 32.), Sense::click());
                         let c = r.center();
@@ -160,14 +173,20 @@ impl Desktop {
                             next.appearance.collapsed = !next.appearance.collapsed;
                             self.persist(next);
                         }
-                        if width > 760. {
+                        if width > 660. {
                             ui.label(RichText::new("GestorMedia").color(p.dim));
                             ui.label("›");
                         }
-                        ui.label(RichText::new(TABS[self.tab]).color(p.accent));
+                        if ui.available_width()>92.{ui.add(Label::new(RichText::new(TABS[self.tab]).color(p.accent)).truncate());}
                     });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if self.tab == 2 {
+
+                });
+                let mut tools=ui.max_rect();tools.min.x=capsule.right()+16.;tools.max.x=width-16.;
+                if !self.shell.open && fraction<0.01 && tools.width()>40.{
+                    let mut bar=ui.new_child(UiBuilder::new().max_rect(tools));
+                    bar.set_clip_rect(tools.expand(4.));
+                    bar.with_layout(Layout::right_to_left(Align::Center),|ui|{
+                        if self.tab == 2 && tools.width()>94. {
                             if ui
                                 .add_enabled(
                                     !busy,
@@ -200,9 +219,9 @@ impl Desktop {
                                 vec![c + vec2(0., -4.), c, c + vec2(3., 2.)],
                                 stroke,
                             ));
-                            if width > 375. {
+                            if ui.available_width()>124. {
                                 let w = (ui.available_width() - 16.).clamp(80., 448.);
-                                ui.add_space(((ui.available_width() - w) / 2.).max(0.));
+
                                 let id = Id::new("rename-path");
                                 if !ui.memory(|m| m.has_focus(id)) {
                                     self.shell.path_input = self
@@ -258,63 +277,57 @@ impl Desktop {
                             }
                             return;
                         }
-                        if width > 940. {
-                            let mut next = self.prefs.clone();
-                            let label = match next.appearance.inspector_position.as_str() {
-                                "hidden" => "Activar inspector",
-                                "bottom" => "Inspector abajo",
-                                _ => "Inspector a la derecha",
-                            };
-                            if ui.add_enabled(!busy, Button::new(label)).clicked() {
-                                next.appearance.inspector_position =
-                                    match next.appearance.inspector_position.as_str() {
-                                        "right" => "bottom",
-                                        "bottom" => "hidden",
-                                        _ => "right",
-                                    }
-                                    .into();
-                                self.persist(next);
+
+                        if self.tab==0{
+                            let pos=&self.prefs.appearance.inspector_position;
+                            let label=match pos.as_str(){"hidden"=>"Mostrar inspector","bottom"=>"Inspector abajo",_=>"Inspector a la derecha"};
+                            let wide=tools.width()>186.;
+                            let (r,res)=ui.allocate_exact_size(vec2(if wide{182.}else{36.},32.),if busy{Sense::hover()}else{Sense::click()});
+                            let r=r.translate(theme::magnetic(ui,&res,self.prefs.motion&&!busy));
+                            let pen=ui.painter();let c=r.left_center()+vec2(18.,0.);
+                            let st=Stroke::new(1.4_f32,if res.hovered()||res.has_focus(){p.accent}else{p.dim});
+                            pen.rect_filled(r,10.,if res.hovered(){p.high}else{p.card});
+                            pen.rect_stroke(r,10.,if res.has_focus(){st}else{Stroke::new(1_f32,p.line)},StrokeKind::Inside);
+                            pen.rect_stroke(Rect::from_center_size(c,vec2(17.,14.)),3.,st,StrokeKind::Middle);
+                            match pos.as_str(){"bottom"=>{pen.hline(c.x-8. ..=c.x+8.,c.y+2.,st);},"hidden"=>{},_=>{pen.vline(c.x+2.,c.y-7. ..=c.y+7.,st);}}
+                            if wide{pen.text(c+vec2(16.,0.),Align2::LEFT_CENTER,label,FontId::new(13.,FontFamily::Name("button".into())),p.text);}
+                            res.widget_info(||WidgetInfo::labeled(WidgetType::Button,!busy,label));
+                            if res.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(format!("{label} · Detalles de archivos y carpetas. Pulsa para alternar entre derecha, abajo y oculto.")).clicked(){
+                                let mut next=self.prefs.clone();next.appearance.inspector_position=match pos.as_str(){"right"=>"bottom","bottom"=>"hidden",_=>"right"}.into();self.persist(next);
                             }
-                            muted(
-                                ui,
-                                format!(
-                                    "{} %  ·  {}",
-                                    (ctx.zoom_factor() * 100.).round(),
-                                    if !self.backdrop {
-                                        "Sólido"
-                                    } else if self.prefs.appearance.backdrop_material == "mica" {
-                                        "Mica"
-                                    } else {
-                                        "Acrílico"
-                                    }
-                                ),
-                            );
-                        }
-                        let key = self
-                            .prefs
-                            .appearance
-                            .keybindings
-                            .get("Comandos")
-                            .map_or("Ctrl+K", String::as_str);
-                        let label = if width > 1000. {
-                            format!("Buscar títulos o acciones                 {key}")
-                        } else {
-                            format!("Buscar    {key}")
-                        };
-                        if ui
-                            .add_enabled(
-                                !busy,
-                                Button::new(RichText::new(label).color(p.dim)).corner_radius(16),
-                            )
-                            .clicked()
-                        {
-                            self.shell.open = true;
-                            self.shell.query.clear();
-                            self.shell.index = 0;
                         }
                     });
-                });
+                }
+                let pen=ui.painter().clone();
+                let id=Id::new("global-query");
+                let lens=pos2(capsule.left()+18.,24.);
+                let res=ui.interact(Rect::from_center_size(lens,vec2(36.,36.)),Id::new("open-search"),Sense::click());
+                pen.rect_filled(capsule,18.,p.card);
+                pen.rect_stroke(capsule,18.,Stroke::new(1.4_f32,if self.shell.open||res.has_focus()||res.hovered(){p.accent}else{p.line}),StrokeKind::Inside);
+                let stroke=Stroke::new(1.8_f32,p.accent);
+                pen.circle_stroke(lens-vec2(1.5,1.5),6.,stroke);
+                pen.line_segment([lens+vec2(3.,3.),lens+vec2(8.,8.)],stroke);
+                res.widget_info(||WidgetInfo::labeled(WidgetType::Button,!busy,"Buscar"));
+                if res.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Buscar títulos, discos o acciones").clicked()&&!busy{
+                    self.shell.open=!self.shell.open;self.shell.instant=false;self.shell.index=0;self.shell.query.clear();ctx.request_repaint();
+                }
+                if self.shell.open && !busy {
+                    let input_rect=Rect::from_min_max(pos2(capsule.left()+36.,10.),pos2((capsule.right()-30.).max(capsule.left()+38.),38.));
+                    let mut input_ui=ui.new_child(UiBuilder::new().max_rect(input_rect));input_ui.set_clip_rect(input_rect.intersect(capsule));
+                    let input=input_ui.put(input_rect,TextEdit::singleline(&mut self.shell.query).id(id).frame(false).margin(Margin::symmetric(2,5)).hint_text(if limit>300.{"Buscar títulos, discos o acciones"}else{"Buscar…"}));
+                    input.request_focus();if input.changed(){self.shell.index=0;}
+                    if fraction>0.85{
+                        let c=capsule.right_center()-vec2(18.,0.);
+                        let close=ui.interact(Rect::from_center_size(c,vec2(26.,26.)),Id::new("close-search"),Sense::click());
+                        for a in [-1.,1.]{let d=vec2(4.,4.*a);pen.line_segment([c-d,c+d],Stroke::new(1.5_f32,p.dim));}
+                        if close.on_hover_text("Cerrar búsqueda").clicked(){self.shell.open=false;}
+                    }
+                }else{ui.memory_mut(|m|m.surrender_focus(id));}
+                self.shell.bounds=Some(capsule);
             });
+        if busy {
+            self.shell.open = false;
+        }
         if self.shell.open && available {
             self.command(ctx);
         }
@@ -322,89 +335,139 @@ impl Desktop {
     fn command(&mut self, ctx: &Context) {
         let mut action = None;
         let mut close = false;
-        let response = Modal::new(Id::new("commands")).show(ctx, |ui| {
-            ui.set_width((ctx.screen_rect().width() - 80.).min(575.));
-            let input = ui.add(
-                TextEdit::singleline(&mut self.shell.query)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("Buscar títulos, discos o acciones")
-                    .margin(Margin::same(10)),
-            );
-            input.request_focus();
-            if input.changed() {
-                self.shell.index = 0;
-            }
-            let query = self.shell.query.trim().to_lowercase();
-            let mut choices = Vec::new();
-            for (i, label) in TABS
-                .iter()
-                .chain(["Abrir último lote", "Cambiar densidad"].iter())
-                .enumerate()
-            {
-                if fuzzy(&query, &label.to_lowercase()) {
-                    choices.push((0, i, label.to_string()));
-                }
-            }
-            for (i, d) in self.drives.iter().enumerate() {
-                let label = format!("Explorar {}  {}", d.root, d.label);
-                if !d.unavailable && fuzzy(&query, &label.to_lowercase()) {
-                    choices.push((1, i, label));
-                }
-            }
-            for (i, s) in self
-                .library_data
-                .search
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| fuzzy(&query, s))
-                .take(24)
-            {
-                let work = &self.library_data.works[i];
-                let _ = s;
-                choices.push((2, i, format!("Biblioteca   ·   {}", work.title)));
-            }
-            let n = choices.len();
-            if n == 0 {
-                muted(ui, "No hay coincidencias");
-            } else {
-                let index = &mut self.shell.index;
-                *index = (*index).min(n - 1);
-                if ctx.input(|i| i.key_pressed(Key::ArrowDown)) {
-                    *index = (*index + 1) % n;
-                }
-                if ctx.input(|i| i.key_pressed(Key::ArrowUp)) {
-                    *index = (*index + n - 1) % n;
-                }
-                if ctx.input(|i| i.key_pressed(Key::Enter)) {
-                    action = Some((choices[*index].0, choices[*index].1));
-                }
-                ScrollArea::vertical()
-                    .max_height((ctx.screen_rect().height() - 200.).min(400.))
+        let bar = self.shell.bounds.unwrap();
+        let w = (ctx.screen_rect().width() - 32.).min(486.);
+        let response = Area::new(Id::new("commands"))
+            .order(Order::Foreground)
+            .movable(false)
+            .fixed_pos(pos2(ctx.screen_rect().center().x - w / 2., 51.))
+            .show(ctx, |ui| {
+                Frame::popup(ui.style())
+                    .fill(palette().card)
+                    .inner_margin(12)
+                    .corner_radius(16)
                     .show(ui, |ui| {
-                        for (j, (kind, id, text)) in choices.into_iter().enumerate() {
-                            let r = ui.add_sized(
-                                [ui.available_width(), 32.],
-                                SelectableLabel::new(*index == j, text),
-                            );
-                            if j == *index
-                                && ctx.input(|i| {
-                                    i.key_pressed(Key::ArrowDown) || i.key_pressed(Key::ArrowUp)
-                                })
-                            {
-                                r.scroll_to_me(None);
-                            }
-                            if r.clicked() {
-                                action = Some((kind, id));
+                        ui.set_width(w - 26.);
+                        let query = self.shell.query.trim().to_lowercase();
+                        let mut choices = Vec::new();
+                        for (i, label) in TABS
+                            .iter()
+                            .chain(["Abrir último lote", "Cambiar densidad"].iter())
+                            .enumerate()
+                        {
+                            if fuzzy(&query, &label.to_lowercase()) {
+                                choices.push((0, i, label.to_string()));
                             }
                         }
+                        for (i, d) in self.drives.iter().enumerate() {
+                            let label = format!("Explorar {}  {}", d.root, d.label);
+                            if !d.unavailable && fuzzy(&query, &label.to_lowercase()) {
+                                choices.push((1, i, label));
+                            }
+                        }
+                        for (i, s) in self
+                            .library_data
+                            .search
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, s)| fuzzy(&query, s))
+                            .take(24)
+                        {
+                            let work = &self.library_data.works[i];
+                            let _ = s;
+                            choices.push((2, i, format!("Biblioteca   ·   {}", work.title)));
+                        }
+                        let n = choices.len();
+                        if n == 0 {
+                            muted(ui, "No hay coincidencias");
+                        } else {
+                            let index = &mut self.shell.index;
+                            *index = (*index).min(n - 1);
+                            if ctx.input(|i| i.key_pressed(Key::ArrowDown)) {
+                                *index = (*index + 1) % n;
+                            }
+                            if ctx.input(|i| i.key_pressed(Key::ArrowUp)) {
+                                *index = (*index + n - 1) % n;
+                            }
+                            if ctx.input(|i| i.key_pressed(Key::Enter)) {
+                                action = Some((choices[*index].0, choices[*index].1));
+                            }
+                            ScrollArea::vertical()
+                                .max_height((ctx.screen_rect().height() - 200.).min(400.))
+                                .show(ui, |ui| {
+                                    for (j, (kind, id, text)) in choices.into_iter().enumerate() {
+                                        let (rect, r) = ui.allocate_exact_size(
+                                            vec2(ui.available_width(), 34.),
+                                            Sense::click(),
+                                        );
+                                        let p = palette();
+                                        let selected = *index == j;
+                                        if selected || r.hovered() {
+                                            ui.painter().rect_filled(
+                                                rect,
+                                                9.,
+                                                if selected { p.selected } else { p.high },
+                                            );
+                                        }
+                                        let icon = match kind {
+                                            1 => 0,
+                                            2 => 1,
+                                            _ if id == 7 => 2,
+                                            _ => id.min(6),
+                                        };
+                                        theme::icon(
+                                            ui.painter(),
+                                            icon,
+                                            rect.left_center() + vec2(20., 0.),
+                                            Stroke::new(
+                                                1.4_f32,
+                                                if selected { p.accent } else { p.dim },
+                                            ),
+                                        );
+                                        let mut job = text::LayoutJob::simple_singleline(
+                                            text,
+                                            FontId::proportional(14.),
+                                            p.text,
+                                        );
+                                        job.wrap.max_width = rect.width() - 54.;
+                                        job.wrap.max_rows = 1;
+                                        job.wrap.break_anywhere = true;
+                                        let galley = ui.painter().layout_job(job);
+                                        ui.painter().galley(
+                                            rect.left_center() + vec2(41., -galley.size().y / 2.),
+                                            galley,
+                                            p.text,
+                                        );
+                                        let r = r.on_hover_cursor(CursorIcon::PointingHand);
+                                        if j == *index
+                                            && ctx.input(|i| {
+                                                i.key_pressed(Key::ArrowDown)
+                                                    || i.key_pressed(Key::ArrowUp)
+                                            })
+                                        {
+                                            r.scroll_to_me(None);
+                                        }
+                                        if r.clicked() {
+                                            action = Some((kind, id));
+                                        }
+                                    }
+                                });
+                        }
+                        muted(ui, "↑ ↓   Navegar      Enter   Abrir      Esc   Cerrar");
+                        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+                            close = true;
+                        }
                     });
-            }
-            muted(ui, "↑ ↓   Navegar      Enter   Abrir      Esc   Cerrar");
-            if ctx.input(|i| i.key_pressed(Key::Escape)) {
-                close = true;
-            }
+            });
+        let outside = ctx.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|pos| !bar.contains(pos) && !response.response.rect.contains(pos))
         });
-        if response.should_close() || close || action.is_some() {
+        if outside || close || action.is_some() {
+            ctx.memory_mut(|m| m.surrender_focus(Id::new("global-query")));
+            ctx.request_repaint();
             self.shell.open = false;
         }
         if let Some((kind, id)) = action {
@@ -464,24 +527,48 @@ impl Desktop {
                 let short = ctx.screen_rect().height() < 640.;
                 ui.spacing_mut().item_spacing.y = if short { 4. } else { 8. };
                 ui.horizontal(|ui| {
-                    let logo = self.shell.logo.get_or_insert_with(|| {
-                        let icon = window::icon();
-                        let original =
-                            ::image::RgbaImage::from_raw(icon.width, icon.height, icon.rgba)
-                                .unwrap();
-                        let thumb = ::image::imageops::resize(
-                            &original,
-                            48,
-                            48,
-                            ::image::imageops::FilterType::Lanczos3,
+                    if self.prefs.appearance.accent_color != "#14B8A6" {
+                        let (r, _) = ui.allocate_exact_size(vec2(36., 36.), Sense::hover());
+                        let pen = ui.painter();
+                        let c = r.center();
+                        let st = Stroke::new(1.7_f32, p.accent);
+                        pen.rect_filled(r, 9., p.selected);
+                        pen.rect_stroke(r, 9., Stroke::new(1_f32, p.line), StrokeKind::Inside);
+                        pen.rect_stroke(
+                            Rect::from_center_size(c, vec2(22., 19.)),
+                            4.,
+                            st,
+                            StrokeKind::Inside,
                         );
-                        ui.ctx().load_texture(
-                            "Obsidian",
-                            ColorImage::from_rgba_unmultiplied([48, 48], thumb.as_raw()),
-                            TextureOptions::LINEAR,
-                        )
-                    });
-                    ui.image((logo.id(), vec2(36., 36.)));
+                        pen.hline(c.x - 10. ..=c.x + 10., c.y - 4., st);
+                        for x in [-6., 0., 6.] {
+                            pen.line_segment([c + vec2(x - 2., -9.), c + vec2(x + 1., -4.)], st);
+                        }
+                        pen.add(Shape::convex_polygon(
+                            vec![c + vec2(-2., -1.5), c + vec2(5., 2.), c + vec2(-2., 6.)],
+                            p.accent,
+                            Stroke::NONE,
+                        ));
+                    } else {
+                        let logo = self.shell.logo.get_or_insert_with(|| {
+                            let icon = window::icon();
+                            let original =
+                                ::image::RgbaImage::from_raw(icon.width, icon.height, icon.rgba)
+                                    .unwrap();
+                            let thumb = ::image::imageops::resize(
+                                &original,
+                                48,
+                                48,
+                                ::image::imageops::FilterType::Lanczos3,
+                            );
+                            ui.ctx().load_texture(
+                                "Obsidian",
+                                ColorImage::from_rgba_unmultiplied([48, 48], thumb.as_raw()),
+                                TextureOptions::LINEAR,
+                            )
+                        });
+                        ui.image((logo.id(), vec2(36., 36.)));
+                    }
                     if !rail {
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 0.;
@@ -621,4 +708,61 @@ impl Desktop {
 fn command_matches() {
     assert!(fuzzy("rnmb", "renombrar"));
     assert!(!fuzzy("zzz", "renombrar"));
+}
+#[test]
+fn centered_search_follows_click_focus_and_escape() {
+    use eframe::egui::Event as Input;
+    for (width, motion) in [(560., true), (1280., true), (560., false)] {
+        let ctx = Context::default();
+        appearance::fonts(&ctx);
+        let mut app = Desktop::default();
+        app.prefs.motion = motion;
+        let pos = pos2(width / 2., 24.);
+        let button = |pressed| Input::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let mut time = 0.;
+        let mut frame = |app: &mut Desktop, events: Vec<Input>| {
+            time += 1. / 60.;
+            let raw = RawInput {
+                time: Some(time),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 530.))),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(raw, |ctx| app.top_bar(ctx, false));
+            let b = app.shell.bounds.unwrap();
+            assert!((b.center().x - pos.x).abs() < 0.01);
+            b.width()
+        };
+        frame(&mut app, vec![]);
+        assert_eq!(frame(&mut app, vec![Input::PointerMoved(pos)]), 36.);
+        frame(&mut app, vec![button(true)]);
+        frame(&mut app, vec![button(false)]);
+        assert!(app.shell.open);
+        let mut sizes = Vec::new();
+        for _ in 0..18 {
+            sizes.push(frame(&mut app, vec![]));
+        }
+        assert!(sizes[17] > 200.);
+        if motion {
+            assert!(sizes.iter().any(|x| *x > 36. && *x < sizes[17]));
+        }
+        frame(&mut app, vec![Input::Text("renombrar".into())]);
+        assert_eq!(app.shell.query, "renombrar");
+        frame(
+            &mut app,
+            vec![Input::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        assert!(!app.shell.open);
+    }
 }

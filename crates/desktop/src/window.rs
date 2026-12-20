@@ -274,7 +274,7 @@ mod tests {
         assert!(gesture(1280., 260., false, false, false, true)
             .iter()
             .any(|c| matches!(c, ViewportCommand::Maximized(true))));
-        assert!(!gesture(1280., 560., true, false, false, false)
+        assert!(!gesture(1280., 820., true, false, false, false)
             .iter()
             .any(|c| matches!(c, ViewportCommand::StartDrag)));
     }

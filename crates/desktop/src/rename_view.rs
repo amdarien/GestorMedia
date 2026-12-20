@@ -28,11 +28,7 @@ impl Live {
     }
 }
 fn success() -> Color32 {
-    if palette().light {
-        palette().ok
-    } else {
-        Color32::from_rgb(16, 185, 129)
-    }
+    palette().ok
 }
 fn mono(t: impl Into<String>, color: Color32) -> RichText {
     RichText::new(t).monospace().size(12.).color(color)
@@ -83,6 +79,38 @@ fn field(ui: &mut Ui, name: &str, s: &mut String, w: f32, tint: Color32) -> bool
 fn action(ui: &mut Ui, text: &str, strong: bool, enabled: bool) -> bool {
     let p = palette();
     let ink = if strong { p.on } else { p.dim };
+    if text.starts_with("Revisar (") && enabled {
+        let (rect, res) = ui.allocate_exact_size(vec2(150., 38.), Sense::click());
+        let rect = rect.translate(theme::magnetic(ui, &res, ui.style().animation_time > 0.));
+        let pen = ui.painter();
+        pen.rect_filled(rect, 10., p.accent);
+        if res.has_focus() {
+            pen.rect_stroke(
+                rect.expand(2.),
+                11.,
+                Stroke::new(1.5_f32, p.text),
+                StrokeKind::Outside,
+            );
+        }
+        let c = rect.left_center() + vec2(21., 0.);
+        pen.circle_stroke(c, 7., Stroke::new(1.5_f32, ink));
+        pen.text(
+            c,
+            Align2::CENTER_CENTER,
+            "!",
+            FontId::proportional(13.),
+            ink,
+        );
+        pen.text(
+            rect.center() + vec2(10., 0.),
+            Align2::CENTER_CENTER,
+            text,
+            FontId::new(14., FontFamily::Name("button".into())),
+            ink,
+        );
+        res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, text));
+        return res.on_hover_cursor(CursorIcon::PointingHand).clicked();
+    }
     let b = Button::new(RichText::new(format!("        {text}")).color(ink))
         .min_size(vec2(0., 38.))
         .corner_radius(10)

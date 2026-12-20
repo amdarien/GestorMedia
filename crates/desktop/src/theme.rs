@@ -357,3 +357,21 @@ pub fn play(file: &std::path::Path) -> bool {
 pub fn play(_: &std::path::Path) -> bool {
     false
 }
+pub fn magnetic(ui: &Ui, res: &Response, motion: bool) -> Vec2 {
+    if !motion || !res.enabled() || ui.input(|i| i.any_touches()) {
+        return Vec2::ZERO;
+    }
+    let delta = ui
+        .input(|i| i.pointer.hover_pos())
+        .map_or(Vec2::ZERO, |pos| {
+            let d = pos - res.rect.center();
+            let pull = (1. - res.rect.distance_to_pos(pos) / 36.).clamp(0., 1.);
+            vec2((d.x * 0.085).clamp(-4., 4.), (d.y * 0.14).clamp(-3., 3.)) * pull
+        });
+    vec2(
+        ui.ctx()
+            .animate_value_with_time(res.id.with("mag-x"), delta.x, 0.12),
+        ui.ctx()
+            .animate_value_with_time(res.id.with("mag-y"), delta.y, 0.12),
+    )
+}

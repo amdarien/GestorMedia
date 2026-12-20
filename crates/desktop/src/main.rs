@@ -7,6 +7,7 @@ mod journal;
 mod metadata;
 mod model;
 mod rename_view;
+mod seasons;
 mod shell;
 use appearance::palette;
 mod settings;
@@ -75,6 +76,7 @@ enum Event {
     Browse(browser::Folder, bool),
     Folder(Option<PathBuf>),
     ScanFolder(Option<PathBuf>),
+    Seasons(Vec<PathBuf>),
     Progress(usize, usize),
     Scan(ScanResult, store::Update, bool, Vec<bool>),
     Init(
@@ -201,9 +203,33 @@ impl Desktop {
         self.scan_selected(Vec::new());
     }
     fn scan_selected(&mut self, only: Vec<PathBuf>) {
+        self.scan_inputs(only, vec![]);
+    }
+    fn open_seasons(&mut self, paths: Vec<PathBuf>) {
+        let Some(first) = paths.first() else { return };
+        let dir = if paths.len() == 1 {
+            first.as_path()
+        } else {
+            let Some(parent) = first
+                .parent()
+                .filter(|root| paths.iter().all(|p| p.parent() == Some(*root)))
+            else {
+                self.status = "Selecciona las temporadas de una misma carpeta principal.".into();
+                return;
+            };
+            parent
+        };
+        self.path = dir.display().to_string();
+        self.tab = 2;
+        self.recursive = false;
+        self.journal.open = false;
+        self.scan_inputs(vec![], if paths.len() > 1 { paths } else { vec![] });
+    }
+    fn scan_inputs(&mut self, only: Vec<PathBuf>, folders: Vec<PathBuf>) {
+        let rename = self.tab == 2;
         let opts = ScanOptions {
             directory: self.path.trim().trim_matches('"').to_string(),
-            recursive: self.recursive,
+            recursive: self.recursive && !rename,
             extensions: scanner::default_video_extensions(),
         };
         if opts.directory.is_empty() {
@@ -218,10 +244,17 @@ impl Desktop {
         let smoke = self.smoke;
         self.start("Analizando vídeos", move |tx, stop| {
             let active = || !stop.load(Ordering::Relaxed);
-            let s = scanner::scan_progress(&opts, &active, &|_, n, total| {
+            let progress = |_: &std::path::Path, n, total| {
                 let _ = tx.send(Event::Progress(n, total));
-            })
-            .map_err(|e| e.to_string())?;
+            };
+            let (s, scopes) = if rename && only.is_empty() {
+                seasons::scan(&opts.directory, &folders, &active, &progress)?
+            } else {
+                let s =
+                    scanner::scan_progress(&opts, &active, &progress).map_err(|e| e.to_string())?;
+                let scope = vec![s.directory.clone()];
+                (s, scope)
+            };
 
             if !active() {
                 return Err("Análisis cancelado".into());
@@ -229,10 +262,11 @@ impl Desktop {
             let library = if smoke {
                 store::Update::Delta(Default::default(), s.files.clone())
             } else {
-                store::index(
+                store::index_scopes(
                     &mut store::db(&data()).map_err(|e| e.to_string())?,
                     &s,
                     opts.recursive,
+                    &scopes,
                 )
                 .map_err(|e| e.to_string())?
             };
@@ -306,6 +340,7 @@ impl Desktop {
                     self.status = "Elige una unidad o arrastra una carpeta a la ventana".into()
                 }
                 Event::Folder(Some(p)) => self.browse(p, true),
+                Event::Seasons(paths) => self.open_seasons(paths),
                 Event::ScanFolder(Some(path)) => {
                     self.path = path.display().to_string();
                     self.scan()
@@ -830,6 +865,15 @@ impl Desktop {
     fn pick_batch(&mut self) {
         if self.tab == 2 {
             self.recursive = false;
+            self.start("Eligiendo temporadas", |_, _| {
+                Ok(Event::Seasons(
+                    rfd::FileDialog::new()
+                        .set_title("Elige la serie o varias temporadas")
+                        .pick_folders()
+                        .unwrap_or_default(),
+                ))
+            });
+            return;
         }
         self.start("Eligiendo carpeta", |_, _| {
             Ok(Event::ScanFolder(rfd::FileDialog::new().pick_folder()))
@@ -1005,7 +1049,7 @@ impl eframe::App for Desktop {
                         || self.preview.is_some()
                         || self.live.failed
                         || self.scan.as_ref().unwrap().files.is_empty()
-                        || self.recursive_scan())
+                        || (self.scanned_subfolders && self.recursive_scan()))
                 {
                     ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()))
                 }
@@ -1040,7 +1084,9 @@ impl eframe::App for Desktop {
                     .collect::<Vec<_>>()
             });
             if let Some(path) = drops.first() {
-                if drops.len() == 1 && path.is_dir() {
+                if (self.tab == 2 || drops.len() > 1) && drops.iter().all(|d| d.is_dir()) {
+                    self.open_seasons(drops);
+                } else if drops.len() == 1 && path.is_dir() {
                     self.path = path.display().to_string();
                     if self.tab == 2 {
                         self.recursive = false;
@@ -1181,6 +1227,7 @@ impl eframe::App for Desktop {
                     if self.tab==2 && !self.journal.open && self.batch.done.is_none(){
                         if compact || ui.available_height()<530.{
                             let mut page=ScrollArea::vertical().id_salt("rename-page");
+                            if self.smoke && std::env::var_os("GESTORMEDIA_SEASONS_TEST").is_some(){page=page.vertical_scroll_offset(420.);}
                             if self.batch.scroll_top && self.preview.is_some(){page=page.vertical_scroll_offset(0.);}
                             page.show(ui,|ui|self.rename(ui));
                         }else{self.rename(ui)}
@@ -1353,6 +1400,9 @@ fn main() -> eframe::Result {
                     .unwrap()
                     .to_string_lossy()
                     .into_owned();
+                if std::env::var_os("GESTORMEDIA_SEASONS_TEST").is_some() {
+                    app.tab = 2;
+                }
                 app.scan()
             } else {
                 app.init();

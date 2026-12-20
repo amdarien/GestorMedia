@@ -572,3 +572,112 @@ fn nfo_picker_keyboard_and_search() {
     );
     assert!(!g.open);
 }
+
+#[test]
+fn seasons_parent_preview_apply_undo() {
+    let s = Sample::new();
+    let root = s.root.join("Vivir sin permiso");
+    let dirs = [
+        root.join("Vivir sin permiso t 1"),
+        root.join("Vviir sin permiso 2"),
+    ];
+    for d in &dirs {
+        fs::create_dir_all(d).unwrap();
+        for name in ["01.mpg", "01.nfo", "01.es.srt", "03.mpg", "Otra.nfo"] {
+            fs::write(d.join(name), name).unwrap();
+        }
+    }
+    for extra in ["Error", "Extras", "Otra serie T1"] {
+        fs::create_dir_all(root.join(extra)).unwrap();
+        fs::write(root.join(extra).join("04.mpg"), "extra").unwrap();
+    }
+    let mut app = Desktop {
+        smoke: true,
+        tab: 2,
+        subtitles: true,
+        season: 1,
+        pattern: "{nombre} S{temp:02}E{cap:02}.{ext}".into(),
+        ..Default::default()
+    };
+    let ctx = Context::default();
+    app.open_seasons(vec![root.clone()]);
+    for _ in 0..500 {
+        app.poll(&ctx);
+        if app.rx.is_none() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    assert_eq!(app.title, "Vivir sin permiso");
+    let works = model::group(&app.scan.as_ref().unwrap().files);
+    assert_eq!(works.len(), 1);
+    assert_eq!(works[0].seasons.len(), 2);
+    assert_eq!(app.selected.len(), 4);
+    wait_preview(&mut app, &ctx);
+    let (req, p) = app.preview.as_ref().unwrap();
+    assert!(p.can_apply);
+    assert_eq!(p.ready_count, 8);
+    let mut groups = rename_view::groups::Groups::default();
+    groups.index(req, p);
+    assert_eq!(groups.headings.len(), 2);
+    assert_eq!(app.batch.unmatched.len(), 2);
+    assert_ne!(app.batch.unmatched[0], app.batch.unmatched[1]);
+    let mut db = s.db();
+    let (done, n) = db.apply_with_notes(req, p, &app.batch.notes).unwrap();
+    assert_eq!(n, 2);
+    for (i, dir) in dirs.iter().enumerate() {
+        for ext in ["mpg", "nfo", "es.srt"] {
+            assert!(dir
+                .join(format!("Vivir sin permiso S0{}E01.{ext}", i + 1))
+                .exists());
+        }
+        assert!(dir
+            .join(format!("Vivir sin permiso S0{}E02.txt", i + 1))
+            .exists());
+        assert!(dir.join("Otra.nfo").exists());
+    }
+    db.undo(&done.batch.batch_id).unwrap();
+    for item in &p.items {
+        assert!(PathBuf::from(&item.source_path).exists());
+    }
+    assert!(app.batch.notes.iter().all(|p| !p.exists()));
+}
+#[test]
+fn selected_folders_reset_numbering_and_scope() {
+    let s = Sample::new();
+    let root = s.root.join("Serie");
+    let dirs = [root.join("Temporada 10"), root.join("T2"), root.join("T3")];
+    for dir in &dirs {
+        fs::create_dir_all(dir).unwrap();
+        for n in ["a.mkv", "b.mkv"] {
+            fs::write(dir.join(n), n).unwrap();
+        }
+    }
+    let (scan, scopes) = seasons::scan(
+        &root.display().to_string(),
+        &dirs[..2],
+        &|| true,
+        &|_, _, _| {},
+    )
+    .unwrap();
+    assert_eq!(scopes.len(), 2);
+    assert_eq!(scan.files.len(), 4);
+    let mut req = model::request(
+        &scan,
+        "Serie".into(),
+        "{nombre} S{temp:02}E{cap:02}.{ext}".into(),
+        1,
+        true,
+        &[true; 4],
+    );
+    req.start_number = 7;
+    seasons::prepare(&mut req, &scan, true);
+    let p = build_preview(&req);
+    assert_eq!(
+        p.items
+            .iter()
+            .map(|i| (i.effective_season, i.effective_episode))
+            .collect::<Vec<_>>(),
+        [(2, 7), (2, 8), (10, 7), (10, 8)]
+    );
+}

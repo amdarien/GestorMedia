@@ -253,21 +253,32 @@ pub fn record(db: &Connection, id: &str, info: &Meta) -> Result<()> {
     )?;
     Ok(())
 }
+#[cfg(test)]
 pub fn index(db: &mut Connection, scan: &ScanResult, recursive: bool) -> Result<Update> {
+    index_scopes(db, scan, recursive, std::slice::from_ref(&scan.directory))
+}
+pub fn index_scopes(
+    db: &mut Connection,
+    scan: &ScanResult,
+    recursive: bool,
+    folders: &[String],
+) -> Result<Update> {
     let tx = db.transaction()?;
-    let root = norm(&scan.directory);
     let mut removed = std::collections::HashSet::new();
     if scan.warnings.is_empty() {
-        if !recursive {
-            let mut q = tx.prepare("SELECT path FROM files WHERE parent=?")?;
-            for r in q.query_map([&root], |r| r.get::<_, String>(0))? {
-                removed.insert(r?);
+        for folder in folders {
+            let root = norm(folder);
+            if !recursive {
+                let mut q = tx.prepare("SELECT path FROM files WHERE parent=?")?;
+                for r in q.query_map([&root], |r| r.get::<_, String>(0))? {
+                    removed.insert(r?);
+                }
             }
+            tx.execute(
+                "DELETE FROM files WHERE parent=?1 OR (?2 AND instr(parent,?3)=1)",
+                params![root, recursive, format!("{root}\\")],
+            )?;
         }
-        tx.execute(
-            "DELETE FROM files WHERE parent=?1 OR (?2 AND instr(parent,?3)=1)",
-            params![root, recursive, format!("{root}\\")],
-        )?;
     }
     {
         let mut put = tx.prepare("INSERT OR REPLACE INTO files VALUES(?,?,?)")?;

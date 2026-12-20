@@ -1,5 +1,10 @@
 # Novedades de GestorMedia
 
+## 2.1.7 · Renombrar varias temporadas
+- Elige la carpeta de la serie o selecciona varias temporadas de la misma carpeta. La vista previa separa los capítulos por carpeta.
+- Cada temporada conserva sus vídeos, subtítulos, NFO y avisos TXT. La numeración secuencial vuelve a empezar en cada carpeta.
+- Confirma el lote completo y deshazlo desde el historial.
+
 ## 2.1.6 · Apariencia y atajos
 - Ajustes en tarjetas adaptables con interruptores deslizantes. Puedes desactivar las animaciones en Diseño y paneles.
 - En Atajos, pulsa una combinación para cambiarla o quitarla. Ctrl+O elige una carpeta y Ctrl+H abre el historial.

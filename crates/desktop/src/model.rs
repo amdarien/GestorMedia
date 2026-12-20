@@ -26,7 +26,7 @@ fn tidy(s: &str) -> String {
 fn clean(s: &str) -> String {
     ORDER.replace(&tidy(s), "$1").into_owned()
 }
-fn folder_title(dir: &str) -> (String, Option<u32>) {
+pub fn folder_title(dir: &str) -> (String, Option<u32>) {
     let p = Path::new(dir);
     let leaf = p.file_name().unwrap_or_default().to_string_lossy();
     if let Some(c) = SEASON.captures(&leaf) {
@@ -42,6 +42,14 @@ fn folder_title(dir: &str) -> (String, Option<u32>) {
                 .or_else(|| c.get(3))
                 .and_then(|v| v.as_str().parse().ok()),
         );
+    }
+    if let Some(n) = crate::seasons::trailing_number(p) {
+        let parent = p
+            .parent()
+            .and_then(Path::file_name)
+            .unwrap_or_default()
+            .to_string_lossy();
+        return (clean(&parent), Some(n));
     }
     (clean(&leaf), None)
 }
@@ -120,17 +128,20 @@ pub fn suggested(scan: &ScanResult) -> String {
 }
 // Only report internal gaps. Never extrapolate beyond the last observed episode.
 pub fn gaps(scan: &ScanResult) -> String {
-    let mut seasons = BTreeMap::<u32, Vec<(u32, u32)>>::new();
+    let mut seasons = BTreeMap::<(&str, u32), Vec<(u32, u32)>>::new();
     for f in &scan.files {
         if let Some(n) = f.detected.episode {
             seasons
-                .entry(f.detected.season.unwrap_or(scan.suggested_season))
+                .entry((
+                    &f.parent_dir,
+                    f.detected.season.unwrap_or(scan.suggested_season),
+                ))
                 .or_default()
                 .push((n, f.episode_end.unwrap_or(n).max(n)));
         }
     }
     let mut missing = Vec::new();
-    for (season, mut ranges) in seasons {
+    for ((_, season), mut ranges) in seasons {
         ranges.sort_unstable();
         let mut last = None::<u32>;
         for (n, end) in ranges {
@@ -219,6 +230,54 @@ pub fn companions(
 pub fn companions_with_links(
     req: &mut RenamePreviewRequest,
     dir: String,
+    nfo: bool,
+    subs: bool,
+    recover: bool,
+    links: &BTreeMap<String, String>,
+) -> Result<Vec<String>, String> {
+    if !nfo && !subs {
+        return Ok(vec![]);
+    }
+    let mut unmatched = vec![];
+    let mut input = std::mem::take(&mut req.items).into_iter().peekable();
+    let template = req.clone();
+    while let Some(first) = input.peek() {
+        let folder = Path::new(&first.source_path)
+            .parent()
+            .ok_or("La ruta del vídeo no tiene carpeta.")?
+            .to_path_buf();
+        let mut part = template.clone();
+        while input
+            .peek()
+            .is_some_and(|f| Path::new(&f.source_path).parent() == Some(&folder))
+        {
+            part.items.push(input.next().unwrap());
+        }
+        let pending = companions_in_folder(
+            &mut part,
+            folder.display().to_string(),
+            &dir,
+            nfo,
+            subs,
+            recover,
+            links,
+        )?;
+        unmatched.extend(pending);
+        req.items.extend(part.items);
+    }
+    Ok(unmatched)
+}
+pub fn relative(path: &str, root: &str) -> String {
+    let p = Path::new(path);
+    p.strip_prefix(root)
+        .unwrap_or(p)
+        .to_string_lossy()
+        .into_owned()
+}
+fn companions_in_folder(
+    req: &mut RenamePreviewRequest,
+    dir: String,
+    root: &str,
     nfo: bool,
     subs: bool,
     recover: bool,
@@ -322,7 +381,8 @@ pub fn companions_with_links(
             link = Some((ids[0], f.file_name[pos..].to_string()));
             break;
         }
-        if is_nfo && link.is_none() && (recover || links.contains_key(&f.file_name)) {
+        let key = relative(&f.full_path, root);
+        if is_nfo && link.is_none() && (recover || links.contains_key(&key)) {
             let base = f
                 .stem
                 .rsplit_once('.')
@@ -334,7 +394,7 @@ pub fn companions_with_links(
                 })
                 .map_or(f.stem.as_str(), |(base, _)| base);
             let manual = links
-                .get(&f.file_name)
+                .get(&key)
                 .and_then(|path| paths.get(path.as_str()))
                 .copied();
             let key = if EP.is_match(base) && f.detected.season.is_some() {
@@ -352,7 +412,7 @@ pub fn companions_with_links(
             }
         }
         if is_nfo && link.is_none() {
-            unmatched.push(f.file_name.clone());
+            unmatched.push(key);
         }
         if let Some((i, tail)) = link {
             let video = &req.items[i];

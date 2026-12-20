@@ -258,7 +258,14 @@ impl Desktop {
         }
         let dir = scan.directory.clone();
         let links = self.live.groups.links.clone();
-        let write_notes = self.prefs.write_gaps;
+        let write_notes = self.prefs.write_gaps
+            && (self.seq
+                || req.items.iter().all(|i| {
+                    !i.enabled || i.detected_episode.is_some() || i.episode_override.is_some()
+                }));
+        if self.recursive_scan() {
+            seasons::prepare(&mut req, scan, self.seq);
+        }
         let (nfo, subs, recover) = (
             self.batch.nfo,
             self.subtitles || (self.smoke && std::env::var_os("GESTORMEDIA_GROUP_TEST").is_some()),
@@ -530,6 +537,14 @@ impl Desktop {
                     ui.vertical(|ui| {
                         ui.set_width(season);
                         ui.spacing_mut().item_spacing.y = 6.;
+                        if self.recursive_scan() {
+                            ui.label(label("Temporada"));
+                            ui.add_sized(
+                                [season - 2., 36.],
+                                Label::new(RichText::new("Por carpeta").color(p.accent)),
+                            );
+                            return;
+                        }
                         ui.label(label("Temporada"))
                             .on_hover_text("Si hay varias temporadas se conservan las detectadas.");
                         panel(p.deep, 9, 0).show(ui, |ui| {
@@ -727,9 +742,12 @@ impl Desktop {
                 self.live.groups.rows.len()
             };
             let mut toggle = None;
+            if ui.ctx().screen_rect().width() < 1024. || ui.ctx().screen_rect().height() < 610. {
+                ui.set_min_height(41. + row_h * len.min(8) as f32);
+            }
             let max = ui
                 .available_height()
-                .max(150.)
+                .max(if small { row_h * 8. } else { 150. })
                 .min(ui.ctx().screen_rect().height().max(200.));
             let mut rows = ScrollArea::vertical().id_salt("live-rows");
             if std::mem::take(&mut self.batch.scroll_top) {
@@ -741,6 +759,38 @@ impl Desktop {
                 len,
                 |ui, range| {
                     for row in range {
+                        if !self.batch.only_conflicts {
+                            if let Some(title) = self.live.groups.headings.get(&row) {
+                                let (r, res) = ui.allocate_exact_size(
+                                    vec2(ui.available_width(), row_h),
+                                    Sense::hover(),
+                                );
+                                let pen = ui.painter();
+                                pen.rect_filled(r, 0., p.selected);
+                                theme::icon(
+                                    pen,
+                                    0,
+                                    r.left_center() + vec2(22., 0.),
+                                    Stroke::new(1.5_f32, p.accent),
+                                );
+                                let mut job = text::LayoutJob::simple_singleline(
+                                    title.clone(),
+                                    FontId::proportional(14.),
+                                    p.accent,
+                                );
+                                job.wrap.max_width = r.width() - 52.;
+                                job.wrap.max_rows = 1;
+                                job.wrap.break_anywhere = true;
+                                let g = pen.layout_job(job);
+                                pen.galley(
+                                    r.left_center() + vec2(42., -g.size().y / 2.),
+                                    g,
+                                    p.accent,
+                                );
+                                res.on_hover_text(title);
+                                continue;
+                            }
+                        }
                         let i = if self.batch.only_conflicts {
                             self.batch.conflicts[row]
                         } else {
@@ -871,6 +921,11 @@ impl Desktop {
                             );
                             let full = painter.layout_no_wrap(name.to_owned(), font.clone(), p.dim);
                             if full.size().x + 8. > bounds.width() {
+                                if highlight && name.contains(&tag) {
+                                    let suffix = &name[name.find(&tag).unwrap()..];
+                                    text(&painter, x + l, y, &format!("… {suffix}"), c);
+                                    return;
+                                }
                                 let mut job = text::LayoutJob::simple_singleline(
                                     name.to_owned(),
                                     font,
@@ -951,13 +1006,16 @@ impl Desktop {
                         );
                         pen.rect_filled(badge, 5., ink.gamma_multiply(0.15));
                         pen.galley(badge.center() - tag.size() / 2., tag, ink);
-                        let manual =
-                            child && self.live.groups.links.contains_key(&item.source_name);
+                        let link = model::relative(
+                            &item.source_path,
+                            &self.scan.as_ref().unwrap().directory,
+                        );
+                        let manual = child && self.live.groups.links.contains_key(&link);
                         if manual || (Groups::conflict(preview, i) && item.status != MissingSource)
                         {
                             res.context_menu(|ui| {
                                 if manual && ui.button("Desvincular NFO").clicked() {
-                                    self.live.groups.links.remove(&item.source_name);
+                                    self.live.groups.links.remove(&link);
                                     self.live.relink = true;
                                     ui.close_menu();
                                 }
@@ -973,7 +1031,7 @@ impl Desktop {
                         if res
                             .on_hover_cursor(CursorIcon::PointingHand)
                             .on_hover_ui(|ui| {
-                                ui.label(&item.source_name);
+                                ui.label(&link);
                                 ui.label(&item.target_name);
                                 if let Some(m) = &item.message {
                                     ui.label(m);
@@ -1155,11 +1213,11 @@ impl Desktop {
             self.pick_batch();
             return;
         }
-        if self.recursive_scan() {
-            muted(ui, "Para renombrar, analiza una carpeta sin subcarpetas.");
-            if ui.button("Analizar solo esta carpeta").clicked() {
+        if self.scanned_subfolders && self.recursive_scan() {
+            muted(ui, "Elige una serie para revisar sus temporadas.");
+            if ui.button("Elegir serie o temporadas").clicked() {
                 self.recursive = false;
-                self.scan();
+                self.pick_batch();
             }
             return;
         }
@@ -1172,7 +1230,7 @@ impl Desktop {
             ui.horizontal_wrapped(|ui| {
                 let text = format!(
                     "{} · {}",
-                    first.source_name,
+                    model::relative(&first.source_path, &dir),
                     first.message.as_deref().unwrap_or("Revisa el nombre")
                 );
                 let res = ui

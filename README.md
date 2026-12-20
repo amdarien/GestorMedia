@@ -1,8 +1,14 @@
 # GestorMedia
 
-Aplicación de escritorio para Windows que organiza películas, series y novelas almacenadas en discos locales. La versión 2.0.5 para Windows x64 usa Rust, egui y SQLite. [Descargar el instalador](https://fluxair.pages.dev/GestorMedia-2.0.5-Instalador.exe).
+Aplicación de escritorio para Windows que organiza películas, series y novelas almacenadas en discos locales. La versión 2.1.0 para Windows x64 usa Rust, egui y SQLite. [Descargar el instalador](https://fluxair.pages.dev/GestorMedia-2.1.0-Instalador.exe).
 
 Consulta las [novedades](CHANGELOG.md) o [las versiones anteriores](https://github.com/amdarien/GestorMedia/releases).
+
+## Renombrar una serie
+
+Elige la carpeta de capítulos en **Renombrar**. También puedes hacer clic derecho sobre una carpeta de **Mis discos** para abrirla con un perfil guardado. Comprueba el título, la temporada y la numeración. Los NFO con el mismo nombre base se incluyen por defecto. Puedes activar **Subtítulos** para conservar los sufijos de idioma.
+
+Si ya cambiaste los nombres de los vídeos, activa **Recuperar NFO por temporada y capítulo**. Revisa cada pareja en **Vista previa** antes de aplicar. La recuperación por número suelto requiere una única temporada detectada. Los NFO sin asociación y las fichas generales como `tvshow.nfo` permanecen en su sitio. Si hay conflictos, selecciona **Solo conflictos** y **Revisar y corregir**. Cuando termine, podrás deshacer el lote, elegir otra carpeta o volver al inicio.
 
 ## Compilar la aplicación nativa
 

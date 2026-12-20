@@ -20,6 +20,17 @@ impl Desktop {
             Err(e) => self.status = format!("No se pudo guardar. {e}"),
         }
     }
+    pub fn use_profile(&mut self, name: String, p: &store::Profile) {
+        self.pattern = p.pattern.clone();
+        self.prefix = p.prefix.clone();
+        self.suffix = p.suffix.clone();
+        self.seq = p.seq;
+        self.first = p.first.max(1);
+        self.subtitles = p.subtitles;
+        self.batch.nfo = p.nfo.unwrap_or(true);
+        self.batch.recover = false;
+        self.config.profile = name;
+    }
     pub fn profiles(&mut self, ui: &mut Ui) {
         if self.preview.is_some() {
             return;
@@ -33,6 +44,7 @@ impl Desktop {
                 self.seq = false
             }
             let mut remove = None;
+            let mut use_saved = None;
             ui.menu_button("Mis perfiles", |ui| {
                 if self.prefs.profiles.is_empty() {
                     muted(ui, "Guarda tus reglas con un nombre.")
@@ -40,14 +52,17 @@ impl Desktop {
                 for (name, p) in &self.prefs.profiles {
                     ui.horizontal(|ui| {
                         if ui.button(name).clicked() {
-                            self.pattern = p.pattern.clone();
-                            self.prefix = p.prefix.clone();
-                            self.suffix = p.suffix.clone();
-                            self.seq = p.seq;
-                            self.first = p.first.max(1);
-                            self.subtitles = p.subtitles;
-                            self.config.profile = name.clone();
+                            use_saved = Some((name.clone(), p.clone(), false));
                             ui.close_menu()
+                        }
+                        if !p.directory.is_empty()
+                            && ui
+                                .small_button("Abrir carpeta")
+                                .on_hover_text(&p.directory)
+                                .clicked()
+                        {
+                            use_saved = Some((name.clone(), p.clone(), true));
+                            ui.close_menu();
                         }
                         if ui
                             .small_button("×")
@@ -60,6 +75,15 @@ impl Desktop {
                     });
                 }
             });
+            if let Some((name, p, open)) = use_saved {
+                self.use_profile(name, &p);
+                if open {
+                    self.path = p.directory;
+                    self.recursive = false;
+                    self.scan();
+                    return;
+                }
+            }
             if let Some(k) = remove {
                 let mut next = self.prefs.clone();
                 next.profiles.remove(&k);
@@ -88,6 +112,12 @@ impl Desktop {
                     next.profiles.insert(
                         name,
                         store::Profile {
+                            directory: self
+                                .scan
+                                .as_ref()
+                                .map(|s| s.directory.clone())
+                                .unwrap_or_default(),
+                            nfo: Some(self.batch.nfo),
                             prefix: self.prefix.clone(),
                             suffix: self.suffix.clone(),
                             pattern: self.pattern.clone(),

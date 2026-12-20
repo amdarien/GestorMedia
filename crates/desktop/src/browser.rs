@@ -82,6 +82,7 @@ pub fn read(root: PathBuf, cancel: &AtomicBool) -> Result<Folder, String> {
 }
 #[derive(Default)]
 pub struct Browser {
+    pub rename: Option<(PathBuf, Option<String>)>,
     tabs: Vec<Folder>,
     active: usize,
     query: String,
@@ -119,7 +120,12 @@ impl Browser {
     pub fn current(&self) -> Option<PathBuf> {
         self.tabs.get(self.active).map(|t| t.root.clone())
     }
-    pub fn show(&mut self, ui: &mut Ui, position: &str) -> Option<(PathBuf, bool)> {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        position: &str,
+        profiles: &std::collections::BTreeMap<String, super::store::Profile>,
+    ) -> Option<(PathBuf, bool)> {
         if self.tabs.is_empty() {
             return None;
         }
@@ -330,6 +336,25 @@ impl Browser {
                                 click = Some((idx, false))
                             }
                             response.on_hover_text(&row.name).context_menu(|ui| {
+                                if row.dir {
+                                    if ui.button("Renombrar vídeos…").clicked() {
+                                        self.rename = Some((root.join(&row.name), None));
+                                        ui.close_menu();
+                                    }
+                                    if !profiles.is_empty() {
+                                        ui.menu_button("Renombrar con perfil", |ui| {
+                                            for name in profiles.keys() {
+                                                if ui.button(name).clicked() {
+                                                    self.rename = Some((
+                                                        root.join(&row.name),
+                                                        Some(name.clone()),
+                                                    ));
+                                                    ui.close_menu();
+                                                }
+                                            }
+                                        });
+                                    }
+                                }
                                 if row.dir && ui.button("Abrir en otra pestaña").clicked() {
                                     click = Some((idx, true));
                                     ui.close_menu()

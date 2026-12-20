@@ -7,6 +7,8 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + S
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Profile {
+    pub directory: String,
+    pub nfo: Option<bool>,
     pub prefix: String,
     pub suffix: String,
     #[serde(default)]

@@ -49,7 +49,7 @@ impl Sample {
         subs: bool,
         recover: bool,
     ) -> Result<(), String> {
-        model::companions(r, self.dir.display().to_string(), true, subs, recover)
+        model::companions(r, self.dir.display().to_string(), true, subs, recover).map(|_| ())
     }
     fn db(&self) -> Store {
         Store::for_command(&self.root.join("db")).unwrap()
@@ -218,4 +218,45 @@ fn long_unicode_paths_and_multiple_lots() {
     let mut r = s.req();
     r.default_name = "Ó".repeat(270);
     assert!(!build_preview(&r).can_apply);
+}
+#[test]
+fn recover_numbered_notes_only_in_one_season() {
+    let s = Sample::new();
+    for file in [
+        "The Bible S01E04.mkv",
+        "Anterior - 04.es.NFO",
+        "2024.nfo",
+        "tvshow.nfo",
+        "04.nfo",
+    ] {
+        s.add(file)
+    }
+    let mut r = s.req();
+    assert_eq!(
+        model::companions(&mut r, s.dir.display().to_string(), true, false, true).unwrap(),
+        1
+    );
+    let p = build_preview(&r);
+    assert_eq!(p.ready_count, 2);
+    assert!(p
+        .items
+        .iter()
+        .any(|i| i.target_name == "The Bible S01E04.es.NFO"));
+    s.add("The Bible S02E04.mkv");
+    let mut r = s.req();
+    s.attach(&mut r, false, true).unwrap();
+    assert_eq!(r.items.len(), 2);
+}
+#[test]
+fn recovery_cannot_replace_two_old_notes_with_one() {
+    let s = Sample::new();
+    for file in ["The Bible S01E04.mkv", "Anterior 1x04.nfo", "04.nfo"] {
+        s.add(file)
+    }
+    let mut r = s.req();
+    s.attach(&mut r, false, true).unwrap();
+    let p = build_preview(&r);
+    assert!(!p.can_apply);
+    assert!(s.db().apply_checked(&r, Some(&p)).is_err());
+    assert!(!s.dir.join("The Bible S01E04.nfo").exists());
 }

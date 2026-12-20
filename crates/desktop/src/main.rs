@@ -84,7 +84,7 @@ enum Event {
     Lookup(store::Meta),
     Imported(usize, usize, store::Collection),
     Tool(tools::Output),
-    Preview(Box<RenamePreviewRequest>, RenamePreviewResult),
+    Preview(Box<RenamePreviewRequest>, RenamePreviewResult, usize),
     Duplicates(duplicates::Report),
     Changed(usize, String, Option<store::Update>),
 
@@ -200,6 +200,11 @@ impl Desktop {
         };
         if opts.directory.is_empty() {
             return;
+        }
+        if self.tab == 2 {
+            self.scan = None;
+            self.preview = None;
+            self.batch.reset(0);
         }
         let smoke = self.smoke;
         self.start("Analizando vídeos", move |tx, stop| {
@@ -349,7 +354,8 @@ impl Desktop {
                         self.tab = 1
                     }
                 }
-                Event::Preview(req, p) => {
+                Event::Preview(req, p, unmatched) => {
+                    self.batch.unmatched = unmatched;
                     self.batch.error.clear();
                     self.batch.preview(&p);
                     self.status = format!(
@@ -490,11 +496,25 @@ impl Desktop {
         });
         ui.add_space(10.);
         if browsing {
-            if let Some((root, new)) = self
-                .browser
-                .show(ui, &self.prefs.appearance.inspector_position)
-            {
+            if let Some((root, new)) = self.browser.show(
+                ui,
+                &self.prefs.appearance.inspector_position,
+                &self.prefs.profiles,
+            ) {
                 open = Some((root, new))
+            }
+            if let Some((root, profile)) = self.browser.rename.take() {
+                if let Some(name) = profile {
+                    if let Some(p) = self.prefs.profiles.get(&name).cloned() {
+                        self.use_profile(name, &p);
+                    }
+                }
+                self.tab = 2;
+                self.journal.open = false;
+                self.recursive = false;
+                self.path = root.display().to_string();
+                self.scan();
+                return;
             }
             if self.browser.current().is_none() {
                 self.path.clear()
@@ -774,6 +794,9 @@ impl Desktop {
             ui.colored_label(palette().error, &self.batch.error);
         }
         self.profiles(ui);
+        if self.scan.is_none() {
+            return;
+        }
         let scan = self.scan.as_ref().unwrap();
         let mut changed = false;
         let mut build = false;
@@ -981,6 +1004,7 @@ impl Desktop {
                 }
             });
             ui.horizontal_wrapped(|ui| {
+                if self.batch.unmatched>0 {ui.label(format!("{} NFO sin asociar",self.batch.unmatched)).on_hover_text("Se conservarán sin cambios. Si ya renombraste los vídeos, edita las reglas y activa Recuperar NFO.");}
                 if p.conflict_count > 0 {
                     if ui
                         .selectable_label(self.batch.only_conflicts, "Solo conflictos")
@@ -1203,9 +1227,9 @@ impl Desktop {
             let recover = self.batch.recover;
             let link = self.subtitles;
             self.start("Preparando vista previa", move |_, _| {
-                model::companions(&mut req, dir, nfo, link, recover)?;
+                let unmatched = model::companions(&mut req, dir, nfo, link, recover)?;
                 let preview = renamer::build_preview(&req);
-                Ok(Event::Preview(Box::new(req), preview))
+                Ok(Event::Preview(Box::new(req), preview, unmatched))
             })
         } else if pick_again {
             self.pick_batch();
@@ -1460,6 +1484,18 @@ impl eframe::App for Desktop {
                         if self.prefs.motion {
                             ui.spinner();
                         }
+                        ui.menu_button("Cola · 1", |ui| {
+                            ui.strong(&self.busy);
+                            if let Some(start) = self.elapsed {
+                                ui.label(format!(
+                                    "Tiempo transcurrido   {:.1} s",
+                                    start.elapsed().as_secs_f32()
+                                ));
+                            }
+                            if self.mutating {
+                                ui.label("Espera a que se complete la escritura.");
+                            }
+                        });
                         ui.strong(&self.busy);
                         let (n, t) = self.progress;
                         if t > 0 && n <= t {

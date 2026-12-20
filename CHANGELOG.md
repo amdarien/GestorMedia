@@ -1,5 +1,11 @@
 # Novedades de GestorMedia
 
+## 2.1.0 · Renombrado y biblioteca local
+- Los NFO acompañan al vídeo por defecto. Recuperación opcional para episodios ya renombrados, con aviso de fichas sin asociar.
+- Revisión de conflictos, corrección por archivo y confirmación del lote con acceso a otra carpeta, Deshacer e Inicio.
+- Perfiles con carpeta guardada y acceso desde Mis discos. Barra de tareas con tiempo transcurrido.
+- Interfaz adaptable y actualizaciones incrementales del catálogo para lotes pequeños.
+
 ## 2.0.9 · Renombrado continuo
 - Los NFO de episodio acompañan al vídeo por defecto. Revisa coincidencias, conflictos y cambios antes de aplicar. El resultado permite deshacer, elegir otra carpeta o ir al inicio.
 

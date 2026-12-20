@@ -10,6 +10,7 @@ pub struct Batch {
     pub conflicts: Vec<usize>,
     pub only_conflicts: bool,
     pub summary: String,
+    pub unmatched: usize,
 }
 impl Default for Batch {
     fn default() -> Self {
@@ -24,6 +25,7 @@ impl Default for Batch {
             conflicts: Vec::new(),
             only_conflicts: false,
             summary: String::new(),
+            unmatched: 0,
         }
     }
 }
@@ -42,6 +44,7 @@ impl Batch {
         self.conflicts.clear();
         self.only_conflicts = false;
         self.summary.clear();
+        self.unmatched = 0;
         self.error.clear();
     }
     pub fn preview(&mut self, p: &RenamePreviewResult) {

@@ -58,6 +58,22 @@ fn csv(batch: &RenameBatchRecord, path: &Path) -> store::Result<()> {
 }
 
 impl Journal {
+    pub fn undo_latest(&self) -> Option<(String, String)> {
+        if self.legacy || self.offset != 0 {
+            return None;
+        }
+        let (_, batch) = self.rows.first()?;
+        let first = batch.operations.first()?;
+        Some((
+            batch.batch_id.clone(),
+            format!(
+                "Restaurar {} archivos. Primer cambio\n{}\n→ {}",
+                batch.operations.len(),
+                first.to_path,
+                first.from_path
+            ),
+        ))
+    }
     pub fn load(&mut self, legacy: bool, offset: usize) {
         self.open = true;
         self.legacy = legacy;

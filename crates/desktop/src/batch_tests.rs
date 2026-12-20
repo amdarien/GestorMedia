@@ -1,0 +1,221 @@
+use super::*;
+use gestormedia_core::{
+    renamer::{self, build_preview},
+    scanner::*,
+};
+use std::{fs, sync::atomic::AtomicUsize};
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+struct Sample {
+    root: PathBuf,
+    dir: PathBuf,
+}
+impl Sample {
+    fn new() -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "gm-batch-{}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let dir = root.join("The Bible T1");
+        fs::create_dir_all(&dir).unwrap();
+        Self { root, dir }
+    }
+    fn add(&self, n: &str) {
+        fs::write(self.dir.join(n), n).unwrap();
+    }
+    fn req(&self) -> RenamePreviewRequest {
+        let s = scan_directory(&ScanOptions {
+            directory: self.dir.display().to_string(),
+            recursive: false,
+            extensions: default_video_extensions(),
+        })
+        .unwrap();
+        model::request(
+            &s,
+            model::suggested(&s),
+            "{nombre} S{temp:02}E{cap:02}.{ext}".into(),
+            1,
+            false,
+            &vec![true; s.files.len()],
+        )
+    }
+    fn attach(
+        &self,
+        r: &mut RenamePreviewRequest,
+        subs: bool,
+        recover: bool,
+    ) -> Result<(), String> {
+        model::companions(r, self.dir.display().to_string(), true, subs, recover)
+    }
+    fn db(&self) -> Store {
+        Store::for_command(&self.root.join("db")).unwrap()
+    }
+}
+impl Drop for Sample {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.root).unwrap();
+    }
+}
+#[test]
+fn the_bible_attachments_round_trip() {
+    let s = Sample::new();
+    let names = [
+        "Biblia 1x01.mp4",
+        "Biblia 1x01.nfo",
+        "Biblia 1x01.es.srt",
+        "Biblia 1x01.forced.ass",
+        "Biblia 1x02.mkv",
+        "BIBLIA 1x02.NFO",
+        "tvshow.nfo",
+        "season.nfo",
+        "movie.nfo",
+        "poster.jpg",
+        "otra.nfo",
+    ];
+    for name in names {
+        s.add(name)
+    }
+    let mut db = s.db();
+    let mut req = s.req();
+    s.attach(&mut req, true, false).unwrap();
+    let p = build_preview(&req);
+    assert_eq!(p.ready_count, 6);
+    assert!(p.can_apply);
+    let mut b = batch::Batch::default();
+    b.preview(&p);
+    assert_eq!(b.summary, "2 vídeos   ·   2 NFO   ·   2 subtítulos");
+    let result = db.apply_checked(&req, Some(&p)).unwrap();
+    for (to, from) in [
+        ("The Bible S01E01.mp4", names[0]),
+        ("The Bible S01E01.nfo", names[1]),
+        ("The Bible S01E01.es.srt", names[2]),
+        ("The Bible S01E01.forced.ass", names[3]),
+        ("The Bible S01E02.NFO", names[5]),
+    ] {
+        assert_eq!(fs::read_to_string(s.dir.join(to)).unwrap(), from);
+    }
+    assert_eq!(db.undo(&result.batch.batch_id).unwrap(), 6);
+    for name in names {
+        assert_eq!(fs::read_to_string(s.dir.join(name)).unwrap(), name);
+    }
+}
+#[test]
+fn recover_only_explicit_unique_episode() {
+    let s = Sample::new();
+    for name in [
+        "The Bible S01E03.mp4",
+        "La Biblia 1x03.nfo",
+        "Otra 2x03.nfo",
+        "tvshow.nfo",
+        "cover.nfo",
+    ] {
+        s.add(name)
+    }
+    let mut r = s.req();
+    s.attach(&mut r, false, false).unwrap();
+    assert_eq!(r.items.len(), 1);
+    let mut r = s.req();
+    s.attach(&mut r, false, true).unwrap();
+    let p = build_preview(&r);
+    assert_eq!(p.ready_count, 1);
+    assert_eq!(p.items[1].target_name, "The Bible S01E03.nfo");
+    let mut db = s.db();
+    let done = db.apply_checked(&r, Some(&p)).unwrap();
+    assert!(s.dir.join("The Bible S01E03.nfo").is_file());
+    db.undo(&done.batch.batch_id).unwrap();
+    s.add("Otro S01E03.mkv");
+    let mut r = s.req();
+    s.attach(&mut r, false, true).unwrap();
+    assert_eq!(r.items.len(), 2);
+}
+#[test]
+fn nfo_collision_never_overwrites() {
+    let s = Sample::new();
+    for name in ["Viejo 1x02.mp4", "Viejo 1x02.nfo", "The Bible S01E02.nfo"] {
+        s.add(name)
+    }
+    let mut r = s.req();
+    s.attach(&mut r, false, false).unwrap();
+    let p = build_preview(&r);
+    assert!(!p.can_apply);
+    let mut batch = batch::Batch::default();
+    batch.preview(&p);
+    assert_eq!(batch.conflicts.len(), 1);
+    assert!(s.db().apply_checked(&r, Some(&p)).is_err());
+    assert!(s.dir.join("Viejo 1x02.mp4").exists());
+    assert_eq!(
+        fs::read_to_string(s.dir.join("The Bible S01E02.nfo")).unwrap(),
+        "The Bible S01E02.nfo"
+    );
+}
+#[test]
+fn changed_after_preview() {
+    let s = Sample::new();
+    for n in ["Antiguo 1x01.mp4", "Antiguo 1x01.nfo"] {
+        s.add(n)
+    }
+    let mut r = s.req();
+    s.attach(&mut r, true, false).unwrap();
+    let p = build_preview(&r);
+    fs::write(s.dir.join("Antiguo 1x01.nfo"), "editado").unwrap();
+    assert!(s.db().apply_checked(&r, Some(&p)).is_err());
+    assert!(s.dir.join("Antiguo 1x01.mp4").exists());
+}
+#[test]
+fn duplicated_basename_is_ambiguous() {
+    let s = Sample::new();
+    for n in ["A 1x01.mp4", "A 1x01.mkv", "A 1x01.nfo"] {
+        s.add(n)
+    }
+    assert!(s.attach(&mut s.req(), false, false).is_err());
+}
+#[test]
+fn selected_sequential_and_extras() {
+    let s = Sample::new();
+    for name in [
+        "A 1x01.mp4",
+        "A 1x01.nfo",
+        "A 1x03.mp4",
+        "A 1x03.nfo",
+        "A 1x03.es.srt",
+        "A 1x03.commentary.nfo",
+    ] {
+        s.add(name)
+    }
+    let mut r = s.req();
+    r.items[0].enabled = false;
+    r.start_number = 99;
+    r.numbering_mode = renamer::NumberingMode::SequentialOnly;
+    s.attach(&mut r, false, false).unwrap();
+    let p = build_preview(&r);
+    assert_eq!(p.ready_count, 2);
+    assert_eq!(p.items[2].target_name, "The Bible S01E99.nfo");
+    assert!(s.db().apply_checked(&r, Some(&p)).is_ok());
+    assert!(s.dir.join("A 1x01.nfo").exists());
+    assert!(s.dir.join("A 1x03.es.srt").exists());
+}
+#[test]
+fn long_unicode_paths_and_multiple_lots() {
+    let s = Sample::new();
+    let mut db = s.db();
+    let start = Instant::now();
+    for i in 1..=12 {
+        let name = format!("Árbol y corazón — {i} 1x{i:02}");
+        s.add(&format!("{name}.mp4"));
+        s.add(&format!("{name}.nfo"));
+        let mut r = s.req();
+        s.attach(&mut r, false, false).unwrap();
+        let preview = build_preview(&r);
+        assert_eq!(preview.ready_count, 2);
+        db.apply_checked(&r, Some(&preview)).unwrap();
+    }
+    assert_eq!(db.page(0, 20).unwrap().0, 12);
+    eprintln!("12 lotes consecutivos: {:?}", start.elapsed());
+    let mut r = s.req();
+    r.default_name = "Ó".repeat(270);
+    assert!(!build_preview(&r).can_apply);
+}

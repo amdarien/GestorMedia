@@ -206,54 +206,111 @@ pub fn request(
     }
 }
 
-pub fn subtitles(req: &mut RenamePreviewRequest, dir: String) -> Result<(), String> {
+pub fn companions(
+    req: &mut RenamePreviewRequest,
+    dir: String,
+    nfo: bool,
+    subs: bool,
+    recover: bool,
+) -> Result<(), String> {
     use gestormedia_core::scanner::{scan_directory, ScanOptions};
     use std::collections::HashMap;
+    if !nfo && !subs {
+        return Ok(());
+    }
+    let mut extensions = Vec::new();
+    if subs {
+        extensions
+            .extend(["srt", "ass", "ssa", "vtt", "sub", "idx", "smi", "sup"].map(String::from));
+    }
+    if nfo {
+        extensions.push("nfo".into());
+    }
     let scan = scan_directory(&ScanOptions {
         directory: dir,
         recursive: false,
-        extensions: ["srt", "ass", "ssa", "vtt", "sub", "idx"]
-            .into_iter()
-            .map(String::from)
-            .collect(),
+        extensions,
     })
     .map_err(|e| e.to_string())?;
     if !scan.warnings.is_empty() {
-        return Err("No se pudieron leer todos los subtítulos. Revisa la carpeta.".into());
+        return Err("No se pudieron leer todos los archivos asociados. Revisa la carpeta.".into());
     }
-    let mut names: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut names = HashMap::<String, Vec<usize>>::new();
+    let mut episodes = HashMap::<(u32, u32), Vec<usize>>::new();
     for (i, item) in req.items.iter().enumerate() {
-        let stem = Path::new(&item.source_path)
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_lowercase();
-        names.entry(stem).or_default().push(i);
+        let path = Path::new(&item.source_path);
+        if let Some(stem) = path.file_stem() {
+            names
+                .entry(stem.to_string_lossy().to_lowercase())
+                .or_default()
+                .push(i);
+        }
+        if let (Some(s), Some(e)) = (item.detected_season, item.detected_episode) {
+            episodes.entry((s, e)).or_default().push(i);
+        }
     }
-    let mut grouped: HashMap<usize, Vec<RenameItemInput>> = HashMap::new();
+    let mut grouped = HashMap::<usize, Vec<RenameItemInput>>::new();
     for f in scan.files {
+        let is_nfo = f.extension.eq_ignore_ascii_case("nfo");
+        let stem = f.stem.to_lowercase();
+        if is_nfo
+            && matches!(
+                stem.as_str(),
+                "tvshow" | "movie" | "season" | "series" | "folder" | "album" | "artist" | "set"
+            )
+        {
+            continue;
+        }
+        let mut link = None;
         for (pos, _) in f.file_name.rmatch_indices('.') {
             let Some(ids) = names.get(&f.file_name[..pos].to_lowercase()) else {
                 continue;
             };
-            if ids.len() != 1 {
-                return Err(format!(
-                    "Dos vídeos comparten el subtítulo {}. Desmarca la vinculación para continuar.",
-                    f.file_name
-                ));
+            if is_nfo && pos != f.stem.len() {
+                let suffix = &f.file_name[pos + 1..f.stem.len()];
+                if !suffix.split('.').all(|v| {
+                    matches!(
+                        v.to_ascii_lowercase().as_str(),
+                        "es" | "en" | "spa" | "eng" | "latino" | "es-es" | "es-mx" | "es-419"
+                    ) || ids.iter().any(|&i| {
+                        Path::new(&req.items[i].source_path)
+                            .extension()
+                            .is_some_and(|x| x.eq_ignore_ascii_case(v))
+                    })
+                }) {
+                    continue;
+                }
             }
-            let i = ids[0];
+            if ids.len() != 1 {
+                if ids.iter().any(|&i| req.items[i].enabled) {
+                    return Err(format!(
+                        "Revisa {}. Dos vídeos comparten el mismo nombre base.",
+                        f.file_name
+                    ));
+                }
+                break;
+            }
+            link = Some((ids[0], f.file_name[pos..].to_string()));
+            break;
+        }
+        if recover && is_nfo && link.is_none() && EP.is_match(&f.stem) {
+            if let (Some(s), Some(e)) = (f.detected.season, f.detected.episode) {
+                if let Some(ids) = episodes.get(&(s, e)).filter(|ids| ids.len() == 1) {
+                    link = Some((ids[0], format!(".{}", f.extension)));
+                }
+            }
+        }
+        if let Some((i, tail)) = link {
             let video = &req.items[i];
             if video.enabled {
                 grouped.entry(i).or_default().push(RenameItemInput {
                     id: f.id,
                     source_path: f.full_path,
                     signature: f.signature,
-                    companion_suffix: Some(f.file_name[pos..].to_owned()),
+                    companion_suffix: Some(tail),
                     ..video.clone()
                 });
             }
-            break;
         }
     }
     for (i, video) in std::mem::take(&mut req.items).into_iter().enumerate() {
@@ -334,7 +391,7 @@ mod tests {
             false,
             &[true],
         );
-        subtitles(&mut req, batch.directory.clone()).unwrap();
+        companions(&mut req, batch.directory.clone(), true, true, false).unwrap();
         let preview = build_preview(&req);
         assert!(preview.can_apply);
         assert_eq!(preview.items[1].target_name, "Puerto S01E01.es.srt");

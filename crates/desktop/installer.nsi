@@ -2,9 +2,9 @@ Unicode True
 RequestExecutionLevel user
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
-!define VERSION "2.0.8"
+!define VERSION "2.0.9"
 SetCompressor /SOLID lzma
-VIProductVersion "2.0.8.0"
+VIProductVersion "2.0.9.0"
 VIAddVersionKey "ProductName" "GestorMedia"
 VIAddVersionKey "FileDescription" "Instalador de GestorMedia"
 VIAddVersionKey "ProductVersion" "${VERSION}"

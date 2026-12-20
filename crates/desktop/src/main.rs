@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod appearance;
 mod art;
+mod batch;
 mod browser;
 mod journal;
 mod metadata;
@@ -73,7 +74,7 @@ enum Event {
     Folder(Option<PathBuf>),
     ScanFolder(Option<PathBuf>),
     Progress(usize, usize),
-    Scan(ScanResult, store::Update, bool),
+    Scan(ScanResult, store::Update, bool, Vec<bool>),
     Init(
         Vec<Drive>,
         store::Collection,
@@ -92,6 +93,7 @@ enum Event {
 type SendMsg = mpsc::Sender<Event>;
 #[derive(Default)]
 struct Desktop {
+    batch: batch::Batch,
     applied: Option<appearance::AppearanceSettings>,
     backdrop: bool,
     shell: shell::Chrome,
@@ -188,6 +190,9 @@ impl Desktop {
         })
     }
     fn scan(&mut self) {
+        self.scan_selected(Vec::new());
+    }
+    fn scan_selected(&mut self, only: Vec<PathBuf>) {
         let opts = ScanOptions {
             directory: self.path.trim().trim_matches('"').to_string(),
             recursive: self.recursive,
@@ -217,7 +222,24 @@ impl Desktop {
                 )
                 .map_err(|e| e.to_string())?
             };
-            Ok(Event::Scan(s, library, opts.recursive))
+            let select = if only.is_empty() {
+                vec![true; s.files.len()]
+            } else {
+                let keys: std::collections::HashSet<_> = only
+                    .iter()
+                    .map(|p| p.to_string_lossy().to_lowercase())
+                    .collect();
+                let chosen: Vec<bool> = s
+                    .files
+                    .iter()
+                    .map(|f| keys.contains(&f.full_path.to_lowercase()))
+                    .collect();
+                if !chosen.contains(&true) {
+                    return Err("No se encontraron vídeos compatibles en la selección.".into());
+                }
+                chosen
+            };
+            Ok(Event::Scan(s, library, opts.recursive, select))
         });
     }
     fn filter(&mut self) {
@@ -299,7 +321,7 @@ impl Desktop {
                     self.status = format!("Fichas actualizadas  {ok}     Pendientes  {pending}")
                 }
                 Event::Tool(output) => self.tool_result(output),
-                Event::Scan(s, library, recursive) => {
+                Event::Scan(s, library, recursive, select) => {
                     self.scanned_subfolders = recursive;
                     self.library_data.update(library);
                     self.status = format!(
@@ -311,9 +333,10 @@ impl Desktop {
                     self.title = model::suggested(&s);
                     self.season = s.suggested_season;
                     self.path = s.directory.clone();
-                    self.selected = vec![true; s.files.len()];
+                    self.selected = select;
                     self.gaps = model::gaps(&s);
                     self.corrections = vec![String::new(); s.files.len()];
+                    self.batch.reset(s.files.len());
                     self.journal.open = false;
                     self.scan = Some(s);
                     self.search.clear();
@@ -327,6 +350,8 @@ impl Desktop {
                     }
                 }
                 Event::Preview(req, p) => {
+                    self.batch.error.clear();
+                    self.batch.preview(&p);
                     self.status = format!(
                         "{} listos   ·   {} conflictos   ·   {} sin cambios",
                         p.ready_count, p.conflict_count, p.unchanged_count
@@ -344,7 +369,10 @@ impl Desktop {
                 }
 
                 Event::Changed(n, msg, library) => {
-                    let _ = n;
+                    if let Some(undo) = self.batch.changing.take() {
+                        self.batch.done = Some((n, undo, ms));
+                        self.tab = 2;
+                    }
                     self.status = msg;
                     self.journal.open = false;
                     self.browser = browser::Browser::default();
@@ -356,9 +384,12 @@ impl Desktop {
                     self.current = None;
                     self.filter();
                     self.dups = None;
-                    self.tab = 0
                 }
                 Event::Error(msg) => {
+                    self.batch.changing = None;
+                    if self.tab == 2 {
+                        self.batch.error = msg.clone();
+                    }
                     self.status = msg;
                     self.preview = None
                 }
@@ -366,6 +397,8 @@ impl Desktop {
         }
     }
     fn change(&mut self, undo: bool) {
+        self.batch.changing = Some(undo);
+        self.batch.error.clear();
         let prepared = self.preview.take();
         let expected = self.undo_info.take();
         self.mutating = true;
@@ -737,6 +770,9 @@ impl Desktop {
             }
             return;
         }
+        if !self.batch.error.is_empty() {
+            ui.colored_label(palette().error, &self.batch.error);
+        }
         self.profiles(ui);
         let scan = self.scan.as_ref().unwrap();
         let mut changed = false;
@@ -861,8 +897,8 @@ impl Desktop {
                     });
                 }
                 ui.horizontal_wrapped(|ui| {
-                    changed |= ui
-                        .checkbox(&mut self.subtitles, "Vincular subtítulos")
+                    changed|=ui.checkbox(&mut self.batch.nfo,"NFO").on_hover_text("Incluir las fichas con el mismo nombre que el vídeo").changed();changed |= ui
+                        .checkbox(&mut self.subtitles, "Subtítulos")
                         .changed();
                     if ui.button("Todos").clicked() {
                         self.selected.fill(true);
@@ -872,14 +908,17 @@ impl Desktop {
                         self.selected.fill(false);
                         changed = true
                     }
-                    ui.add_enabled_ui(
-                        !self.title.trim().is_empty()
-                            && !self.pattern.trim().is_empty()
-                            && !invalid
-                            && self.selected.contains(&true),
-                        |ui| build = primary(ui, "Vista previa"),
-                    );
+                    ui.menu_button("Selección",|ui|{
+                         ui.horizontal(|ui|{ui.label("Primeros");ui.add(DragValue::new(&mut self.batch.limit).range(1..=self.selected.len().max(1)));
+                         if ui.button("Seleccionar").clicked(){for (i,v) in self.selected.iter_mut().enumerate(){*v=i<self.batch.limit;}ui.close_menu();}});
+                         if ui.button("Invertir selección").clicked(){for v in &mut self.selected{*v=!*v;}ui.close_menu();}
+                         if ui.button("Restablecer correcciones").clicked(){self.corrections.fill(String::new());self.batch.names.fill(String::new());ui.close_menu();}
+                    });
+                    build=ui.add_enabled(!self.title.trim().is_empty()&&!self.pattern.trim().is_empty()&&!invalid&&self.selected.contains(&true),Button::new(RichText::new("Vista previa").color(palette().on)).fill(palette().accent)).clicked();
                 });
+                if self.batch.nfo{
+                   ui.checkbox(&mut self.batch.recover,"Recuperar NFO por temporada y capítulo").on_hover_text("Para vídeos que ya renombraste. Comprueba las asociaciones en la vista previa.");
+                }
                 if invalid {
                     ui.colored_label(
                         palette().error,
@@ -920,28 +959,51 @@ impl Desktop {
             self.preview = None
         }
         let mut apply = false;
+        let mut pick_again = false;
         if let Some((_, p)) = &self.preview {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(palette().ok, format!("{} listos", p.ready_count));
+                muted(ui, &self.batch.summary);
                 ui.colored_label(
                     if p.conflict_count > 0 {
                         palette().error
                     } else {
                         palette().dim
                     },
-                    format!("{} conflictos", p.conflict_count),
+                    if p.conflict_count == 1 {
+                        "1 conflicto".into()
+                    } else {
+                        format!("{} conflictos", p.conflict_count)
+                    },
                 );
                 if p.ready_count == 0 && p.conflict_count == 0 {
                     muted(ui, "No hay nombres que cambiar");
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Editar reglas y selección").clicked() {
+                if p.conflict_count > 0 {
+                    if ui
+                        .selectable_label(self.batch.only_conflicts, "Solo conflictos")
+                        .clicked()
+                    {
+                        self.batch.only_conflicts = !self.batch.only_conflicts;
+                    }
+                }
+                if ui
+                    .button(if p.conflict_count > 0 {
+                        "Revisar y corregir"
+                    } else {
+                        "Editar reglas y selección"
+                    })
+                    .clicked()
+                {
                     changed = true
                 }
-                ui.add_enabled_ui(p.can_apply && p.ready_count > 0, |ui| {
-                    apply = primary(ui, "Aplicar cambios")
-                });
+                if p.conflict_count == 0 && p.can_apply {
+                    apply = primary(ui, &format!("Aplicar a {} archivos", p.ready_count));
+                } else if p.conflict_count == 0 && ui.button("Otra carpeta").clicked() {
+                    pick_again = true;
+                }
             });
         }
         if self.preview.is_none() {
@@ -994,10 +1056,12 @@ impl Desktop {
                 34.,
                 self.preview
                     .as_ref()
-                    .map_or(scan.files.len(), |(_, p)| p.items.len()),
+                    .map_or(scan.files.len(), |(_, p)| if self.batch.only_conflicts{self.batch.conflicts.len()}else{p.items.len()}),
                 |ui, rows| {
-                    for i in rows {
-                        ui.horizontal(|ui| {
+                    for row in rows {
+                        let i=if self.preview.is_some()&&self.batch.only_conflicts{self.batch.conflicts[row]}else{row};
+                        if palette().alternate&&row%2==1{ui.painter().rect_filled(Rect::from_min_size(ui.cursor().min,vec2(ui.available_width(),34.)),6.,palette().card.gamma_multiply(palette().opacity));}
+                        ui.push_id(i,|ui|ui.horizontal(|ui| {
                             let (name, path, width) = if let Some((_, p)) = &self.preview {
                                 let item = &p.items[i];
                                 (&item.source_name, &item.source_path, preview_width)
@@ -1007,7 +1071,7 @@ impl Desktop {
                                 (
                                     &f.file_name,
                                     &f.full_path,
-                                    (ui.available_width() - 101.).max(50.),
+                                    (ui.available_width() - 180.).max(50.),
                                 )
                             };
                             ui.allocate_ui_with_layout(
@@ -1036,8 +1100,24 @@ impl Desktop {
                                     )
                                     .on_hover_text(
                                         "Corrige el capítulo. Vacío usa la regla del lote.",
-                                    )
-                                    .changed();
+                                    ).changed();
+                                ui.menu_button(if self.batch.names[i].is_empty(){"Editar"}else{"Manual"},|ui|{
+                                    ui.set_max_width(310.);
+                                    ui.label("Nombre base de este archivo");
+                                    ui.add(TextEdit::singleline(&mut self.batch.names[i]).hint_text("Usar el del lote"));
+                                    ui.label("Elige el número de capítulo");
+                                    ui.horizontal_wrapped(|ui|{
+                                        for (pos,n) in batch::numbers(&scan.files[i].stem).iter().enumerate(){
+                                            if ui.button(n.as_str()).clicked(){self.corrections[i]=n.clone();ui.close_menu();}
+                                            if ui.small_button("En todos").on_hover_text("Usar esta posición numérica en los vídeos seleccionados").clicked(){
+                                                for (k,file) in scan.files.iter().enumerate(){
+                                                    if self.selected[k]{if let Some(v)=batch::numbers(&file.stem).get(pos){self.corrections[k]=v.clone();}}
+                                                }ui.close_menu();
+                                            }
+                                        }
+                                    });
+                                    if ui.button("Restablecer archivo").clicked(){self.batch.names[i].clear();self.corrections[i].clear();ui.close_menu();}
+                                });
                             }
                             if let Some((_, p)) = &self.preview {
                                 let item = &p.items[i];
@@ -1090,7 +1170,7 @@ impl Desktop {
                                     .truncate(),
                                 );
                             }
-                        });
+                        }));
                     }
                 },
             );
@@ -1113,14 +1193,22 @@ impl Desktop {
                 item.episode_override = value.parse().ok();
             }
             let dir = scan.directory.clone();
+            for (item, name) in req.items.iter_mut().zip(&self.batch.names) {
+                if !name.trim().is_empty() {
+                    item.name_override = Some(name.trim().to_owned());
+                }
+            }
+            self.batch.only_conflicts = false;
+            let nfo = self.batch.nfo;
+            let recover = self.batch.recover;
             let link = self.subtitles;
             self.start("Preparando vista previa", move |_, _| {
-                if link {
-                    model::subtitles(&mut req, dir)?;
-                }
+                model::companions(&mut req, dir, nfo, link, recover)?;
                 let preview = renamer::build_preview(&req);
                 Ok(Event::Preview(Box::new(req), preview))
             })
+        } else if pick_again {
+            self.pick_batch();
         } else if apply && !changed {
             self.confirm = Some(false)
         }
@@ -1312,6 +1400,7 @@ impl eframe::App for Desktop {
                     &self.selected,
                 );
                 let p = renamer::build_preview(&req);
+                self.batch.preview(&p);
                 self.preview = Some((Box::new(req), p));
             }
             self.smoke_frame += 1;
@@ -1326,16 +1415,34 @@ impl eframe::App for Desktop {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose)
         }
         if !busy && !self.smoke && self.confirm.is_none() && self.tools.confirm.is_none() {
-            if let Some(path) =
-                ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()))
-            {
-                self.path = path.display().to_string();
-                if self.tab == 2 {
+            let drops = ctx.input(|i| {
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .filter_map(|v| v.path.clone())
+                    .collect::<Vec<_>>()
+            });
+            if let Some(path) = drops.first() {
+                if drops.len() == 1 && path.is_dir() {
+                    self.path = path.display().to_string();
+                    if self.tab == 2 {
+                        self.recursive = false;
+                    } else if !matches!(self.tab, 3 | 5) {
+                        self.tab = 0;
+                    }
+                    self.scan();
+                } else if let Some(dir) = path.parent().filter(|d| {
+                    drops
+                        .iter()
+                        .all(|p| p.parent() == Some(*d) && p.extension().is_some())
+                }) {
+                    self.path = dir.display().to_string();
+                    self.tab = 2;
                     self.recursive = false;
-                } else if !matches!(self.tab, 3 | 5) {
-                    self.tab = 0;
+                    self.scan_selected(drops);
+                } else {
+                    self.status = "Arrastra una carpeta o archivos de una misma carpeta.".into();
                 }
-                self.scan()
             }
         }
         let compact = ctx.screen_rect().width() < 1024. || ctx.screen_rect().height() < 610.;
@@ -1399,7 +1506,7 @@ impl eframe::App for Desktop {
                             if ui.button(if self.journal.open{"Volver"}else{"Historial"}).clicked(){
                                 if self.journal.open{self.journal.open=false;}else{self.journal.load(false,0);}
                             }
-                            if !self.journal.open&&ui.button("Elegir carpeta").clicked(){self.pick_batch();}
+                            if !self.journal.open&&self.scan.is_some()&&ui.button("Elegir carpeta").clicked(){self.pick_batch();}
                         });
                     }
                     if self.tab==6{ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
@@ -1413,7 +1520,7 @@ impl eframe::App for Desktop {
                             .on_hover_text(&s.directory);
                     }
                     ui.add_space(10.);
-                    if self.tab==2 && self.journal.open{self.journal_ui(ui)}else if matches!(self.tab, 2 | 3) && self.scan.is_none() {
+                    if self.tab==2 && self.journal.open{self.journal_ui(ui)}else if self.tab==2&&self.scan.is_none(){self.batch_home(ui);}else if matches!(self.tab, 2 | 3) && self.scan.is_none() {
                         card().show(ui, |ui| {
                             ui.set_width(ui.available_width());ui.heading(if self.tab==2{"Renombra una temporada"}else{"Encuentra copias idénticas"});
                             muted(ui,if self.tab==2{"Arrastra una carpeta para revisar los capítulos y sus nombres antes de cambiar nada."}else{"Compara los vídeos por su contenido. Los originales se conservan."});
@@ -1455,6 +1562,7 @@ impl eframe::App for Desktop {
                         p.ready_count
                     ));
                     ui.label(&self.scan.as_ref().unwrap().directory);
+                    ui.label(&self.batch.summary);
                 }
                 ui.horizontal(|ui| {
                     if ui.button("Cancelar").clicked() {
@@ -1527,3 +1635,6 @@ fn main() -> eframe::Result {
         }),
     )
 }
+
+#[cfg(test)]
+mod batch_tests;

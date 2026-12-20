@@ -1,5 +1,8 @@
 # Novedades de GestorMedia
 
+## 2.0.9 · Renombrado continuo
+- Los NFO de episodio acompañan al vídeo por defecto. Revisa coincidencias, conflictos y cambios antes de aplicar. El resultado permite deshacer, elegir otra carpeta o ir al inicio.
+
 ## 2.0.8 · Obsidian Desktop
 - Nuevos temas, densidad, escala, inspector, navegación lateral y búsqueda con Ctrl+K. Se conservan las optimizaciones sin una sección de rendimiento.
 

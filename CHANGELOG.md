@@ -1,5 +1,10 @@
 # Novedades de GestorMedia
 
+## 2.2.2 · Cupo compartido por equipo
+- Los usuarios del mismo equipo comparten 50 cambios gratuitos. Reinstalar GestorMedia o cambiar la fecha no renueva el saldo.
+- El primer cambio inicia un periodo de 24 horas de funcionamiento, incluida la suspensión. Consulta el tiempo restante en Apariencia y ajustes.
+- El contador funciona sin conexión. Windows puede solicitar permiso de administrador para configurarlo una vez.
+
 ## 2.2.1 · Prueba de licencias
 - Copia el código del equipo en Apariencia y ajustes y abre el archivo .gmlic para activar el uso ilimitado sin conexión.
 - El plan gratuito admite 50 cambios diarios. Los lotes que superen el saldo se detienen antes de empezar. Buscar, previsualizar, deshacer y restaurar siguen disponibles.

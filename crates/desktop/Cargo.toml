@@ -1,6 +1,6 @@
 [package]
 name = "gestormedia-desktop"
-version = "2.2.1"
+version = "2.2.2"
 edition = "2021"
 publish = false
 
@@ -10,6 +10,7 @@ publish = false
 trial = []
 
 [dependencies]
+windows-sys = {version="0.61.2", features=["Win32_Foundation","Win32_Security_Authorization","Win32_Security_Cryptography","Win32_System_Registry","Win32_System_Threading","Win32_System_WindowsProgramming","Win32_UI_Shell"]}
 ed25519-dalek = "2.2"
 sha2 = "0.10"
 raw-window-handle = "0.6"

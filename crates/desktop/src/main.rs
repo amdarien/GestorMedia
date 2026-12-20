@@ -8,6 +8,7 @@ mod license;
 mod license_format;
 mod metadata;
 mod model;
+mod quota;
 mod rename_view;
 mod seasons;
 mod shell;
@@ -1002,7 +1003,10 @@ impl eframe::App for Desktop {
                 ui.set_max_width(350.);
                 ui.heading("Límite diario");
                 ui.label(&self.limit_notice);
-                muted(ui, "No se inició el lote. El cupo se renueva a medianoche.");
+                muted(
+                    ui,
+                    "No se inició el lote. El cupo es compartido por todo el equipo.",
+                );
                 close = primary(ui, "Entendido");
             });
             if close || modal.should_close() {
@@ -1397,6 +1401,9 @@ impl eframe::App for Desktop {
     }
 }
 fn main() -> eframe::Result {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--setup-quota")) {
+        std::process::exit(if quota::setup(0).is_ok() { 0 } else { 1 });
+    }
     let root = std::env::current_exe().unwrap();
     gestormedia_core::shelf::protect(root.parent().unwrap())
         .expect("No se pudo proteger la instalación");

@@ -1,10 +1,10 @@
 use super::{license_format::*, *};
+use crate::quota::LIMIT;
 use ed25519_dalek::{Signature, VerifyingKey};
 use rusqlite::{Connection, TransactionBehavior};
 use sha2::{Digest, Sha256};
 use std::{io::Read, path::Path, sync::OnceLock};
 use windows::Win32::System::{Registry::*, SystemInformation::*};
-const LIMIT: usize = 50;
 const PUBLIC: &[u8; 32] = include_bytes!("licensing.pub");
 
 fn uuid(mut records: &[u8]) -> Option<&[u8]> {
@@ -135,6 +135,9 @@ fn database(path: &Path) -> store::Result<Connection> {
 }
 #[derive(Default)]
 struct Plan {
+    generation: u64,
+    minutes: u64,
+    unavailable: bool,
     paid: bool,
     left: usize,
     detail: String,
@@ -152,12 +155,14 @@ fn check(
         tx.query_row("SELECT license,day,used FROM plan WHERE id=1", [], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })?;
-    if last.as_str() > date {
-        return Err("Comprueba la fecha del equipo para volver a realizar cambios.".into());
-    }
+    // The wall clock is relevant only to dated licences, never to free credits.
+    let effective = std::cmp::max(last.as_str(), date);
     if let Some(raw) = import {
-        let next = verify(raw, hw, date, key)?;
-        if let Some(active) = saved.as_deref().and_then(|b| verify(b, hw, date, key).ok()) {
+        let next = verify(raw, hw, effective, key)?;
+        if let Some(active) = saved
+            .as_deref()
+            .and_then(|b| verify(b, hw, effective, key).ok())
+        {
             if next != "*" && (active == "*" || next < active) {
                 return Err("Ya tienes una licencia con mayor duración.".into());
             }
@@ -165,11 +170,11 @@ fn check(
         tx.execute("UPDATE plan SET license=? WHERE id=1", [raw])?;
     }
     let mut plan = Plan {
-        left: LIMIT - if last == date { used } else { 0 },
+        left: LIMIT,
         ..Default::default()
     };
     if let Some(raw) = import.or(saved.as_deref()) {
-        match verify(raw, hw, date, key) {
+        match verify(raw, hw, effective, key) {
             Ok(label) => {
                 plan.paid = true;
                 plan.detail = if label == "*" {
@@ -180,27 +185,25 @@ fn check(
             }
             Err(e) => plan.detail = e,
         }
-    }
-    if !plan.paid && count > plan.left {
-        return Err(format!("Quedan {} de 50 cambios hoy. El lote requiere {count}. Reduce la selección o activa tu licencia en Ajustes.",plan.left).into());
-    }
-    if !plan.paid {
-        plan.left -= count
-    }
-    if last != date || (!plan.paid && count > 0) {
-        tx.execute(
-            "UPDATE plan SET day=?,used=? WHERE id=1",
-            rusqlite::params![date, LIMIT - plan.left],
-        )?;
+        // Remember expiry observations too. Otherwise rolling back the clock
+        // after the first expired launch would reactivate the saved file.
+        if last.as_str() < date && !raw[..raw.len().saturating_sub(64)].ends_with(b"|*") {
+            tx.execute("UPDATE plan SET day=? WHERE id=1", [date])?;
+        }
     }
     tx.commit()?;
+    if !plan.paid {
+        let balance = quota::spend(count, if last == date { used } else { 0 })?;
+        plan.left = balance.left;
+        plan.generation = balance.generation;
+        plan.minutes = balance.minutes;
+    }
     Ok(plan)
 }
 // Reserve before disk changes so two windows cannot both use the last credit.
 #[derive(Default)]
 pub struct Permit {
-    db: Option<Connection>,
-    day: String,
+    generation: Option<u64>,
     count: usize,
     done: usize,
 }
@@ -214,13 +217,10 @@ impl Permit {
 }
 impl Drop for Permit {
     fn drop(&mut self) {
-        if let Some(db) = &self.db {
+        if let Some(generation) = self.generation {
             let unused = self.count.saturating_sub(self.done);
             if unused > 0 && !std::thread::panicking() {
-                let _ = db.execute(
-                    "UPDATE plan SET used=used-? WHERE day=?",
-                    rusqlite::params![unused, self.day],
-                );
+                let _ = quota::refund(generation, unused);
             }
         }
     }
@@ -233,8 +233,7 @@ pub fn reserve(count: usize) -> Result<Permit, String> {
     let day = today();
     let plan = check(&mut db, &day, count, code(), PUBLIC, None).map_err(|e| e.to_string())?;
     Ok(Permit {
-        db: (!plan.paid).then_some(db),
-        day,
+        generation: (!plan.paid).then_some(plan.generation),
         count,
         done: 0,
     })
@@ -271,30 +270,42 @@ impl Panel {
         self.last = None
     }
     pub fn refresh(&mut self, smoke: bool) {
-        if self
-            .last
-            .is_some_and(|v| v.elapsed() < Duration::from_secs(10))
-        {
+        if self.last.is_some_and(|v| {
+            v.elapsed() < Duration::from_secs(if self.plan.unavailable { 2 } else { 10 })
+        }) {
             return;
         }
         self.last = Some(Instant::now());
         if smoke {
             self.plan.left = LIMIT;
+            self.plan.minutes = 1440;
             return;
         }
         self.plan = read_plan(None).unwrap_or_else(|e| Plan {
+            unavailable: true,
             detail: e.to_string(),
             ..Default::default()
         });
+        if !self.plan.unavailable && self.notice == "Esperando la autorización de Windows…" {
+            self.notice = "Contador compartido configurado.".into();
+        }
     }
     pub fn label(&self) -> String {
-        if self.plan.paid {
+        if self.plan.unavailable {
+            "Sin saldo verificado".into()
+        } else if self.plan.paid {
             "Ilimitado".into()
         } else {
             format!("Gratis · {}/50", self.plan.left)
         }
     }
     pub fn show(&mut self, ui: &mut Ui, smoke: bool) {
+        ui.ctx()
+            .request_repaint_after(Duration::from_secs(if self.plan.unavailable {
+                2
+            } else {
+                30
+            }));
         let hw = if smoke { "E7RT-89T0-EGTY-PR00" } else { code() };
         card().show(ui,|ui|{
             ui.set_width(ui.available_width());
@@ -306,9 +317,20 @@ impl Panel {
             if !self.plan.detail.is_empty(){
                 ui.colored_label(if self.plan.paid{palette().accent}else{palette().error},&self.plan.detail);
             }
-            if !self.plan.paid{
+            if self.plan.unavailable{
+                if self.plan.detail.contains("Configura el contador") && ui.button("Configurar para todos los usuarios").clicked(){
+                    self.notice=match quota::request_setup(){
+                        Ok(())=>"Esperando la autorización de Windows…".into(),
+                        Err(e)=>e.to_string(),
+                    };
+                    self.invalidate();
+                }
+                if ui.button("Volver a comprobar").clicked(){self.invalidate();}
+            }else if !self.plan.paid{
                 ui.add(ProgressBar::new(self.plan.left as f32/LIMIT as f32).fill(palette().accent).desired_height(5.));
-                muted(ui,format!("Te quedan {} cambios hasta medianoche. Buscar, previsualizar y recuperar son gratis.",self.plan.left));
+                let label=if self.plan.left==LIMIT{"El plazo empieza con el primer cambio.".into()}else{format!("Renovación en {} h {:02} min de funcionamiento.",self.plan.minutes/60,self.plan.minutes%60)};
+                muted(ui,format!("{} cambios disponibles para todo el equipo. {label}",self.plan.left));
+                muted(ui,"50 cambios cada 24 h con el equipo encendido o suspendido. Buscar, previsualizar y recuperar son gratis.");
             }
             if hw.is_empty(){ui.label("No se pudo identificar el equipo.");return}
             muted(ui,"Envía este código al vendedor y abre aquí el archivo .gmlic que recibas.");
@@ -387,6 +409,8 @@ mod tests {
         assert!(check(&mut db, "2026-12-21", 1000, HW, &pk, None)?.paid);
         assert!(!check(&mut db, "2026-12-22", 50, HW, &pk, None)?.paid);
         assert!(check(&mut db, "2026-12-22", 1, HW, &pk, None).is_err());
+        assert!(!check(&mut db, DAY, 0, HW, &pk, None)?.paid);
+        assert!(check(&mut db, DAY, 0, HW, &pk, Some(&dated)).is_err());
         assert!(check(&mut db, "2026-12-22", 9999, HW, &pk, Some(&license("*")))?.paid);
         assert!(check(
             &mut db,
@@ -400,37 +424,25 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn quota_survives_restart_and_partial_failure() -> store::Result<()> {
-        let path = std::env::temp_dir().join(format!(
-            "gm-plan-{}-{}.sqlite",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)?
-                .as_nanos()
-        ));
-        let mut db = database(&path)?;
-        let mut other = database(&path)?;
-        assert!(check(&mut db, DAY, 51, HW, PUBLIC, None).is_err());
-        assert_eq!(check(&mut db, DAY, 50, HW, PUBLIC, None)?.left, 0);
-        assert!(check(&mut other, DAY, 1, HW, PUBLIC, None).is_err());
-        let mut permit = Permit {
-            db: Some(db),
-            day: DAY.into(),
-            count: 50,
-            done: 0,
-        };
-        std::thread::spawn(move || permit.completed(49))
-            .join()
-            .unwrap();
-        assert_eq!(check(&mut other, DAY, 1, HW, PUBLIC, None)?.left, 0);
-        drop(other);
-        let mut db = database(&path)?;
-        assert!(check(&mut db, DAY, 1, HW, PUBLIC, None).is_err());
-        assert_eq!(check(&mut db, DAY, 0, HW, PUBLIC, None)?.left, 0);
-        assert!(check(&mut db, "2026-12-19", 1, HW, PUBLIC, None).is_err());
-        assert_eq!(check(&mut db, "2026-12-21", 1, HW, PUBLIC, None)?.left, 49);
-        drop(db);
-        std::fs::remove_file(path)?;
+    fn shared_across_profiles_and_reinstall() -> store::Result<()> {
+        let mut user_a = open()?;
+        let mut user_b = open()?;
+        let first = check(&mut user_a, DAY, 49, HW, PUBLIC, None)?;
+        assert_eq!(first.left, 1);
+        assert_eq!(
+            check(&mut user_b, "2036-05-22", 1, HW, PUBLIC, None)?.left,
+            0
+        );
+        drop(user_a);
+        drop(user_b);
+        assert!(check(&mut open()?, "2020-03-10", 1, HW, PUBLIC, None).is_err());
+        assert!(check(&mut open()?, "2040-01-01", 1, HW, PUBLIC, None).is_err());
+        drop(Permit {
+            generation: Some(first.generation),
+            count: 49,
+            done: 48,
+        });
+        assert_eq!(check(&mut open()?, DAY, 1, HW, PUBLIC, None)?.left, 0);
         Ok(())
     }
     #[test]

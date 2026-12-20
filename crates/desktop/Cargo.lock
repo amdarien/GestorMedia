@@ -917,7 +917,7 @@ dependencies = [
 
 [[package]]
 name = "gestormedia-desktop"
-version = "2.2.1"
+version = "2.2.2"
 dependencies = [
  "base64",
  "ed25519-dalek",
@@ -936,6 +936,7 @@ dependencies = [
  "ureq",
  "url",
  "windows",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

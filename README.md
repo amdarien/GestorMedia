@@ -4,13 +4,17 @@ Aplicación de escritorio para Windows que organiza películas, series y novelas
 
 Consulta las [novedades](CHANGELOG.md) o [las versiones anteriores](https://github.com/amdarien/GestorMedia/releases).
 
-## Prueba independiente de licencias 2.2.1
+## Prueba independiente de licencias 2.2.2
 
 Compila con `cargo build --manifest-path crates/desktop/Cargo.toml --release --locked --features trial` y coloca el ejecutable en una carpeta propia. La prueba guarda su catálogo junto al ejecutable y mantiene su licencia y sus credenciales separadas de la instalación estable.
 
 En **Apariencia y ajustes → Licencia**, copia el código del equipo. El vendedor entrega un archivo firmado `.gmlic` permanente o válido hasta el final del día indicado. Abre el archivo con **Activar licencia**. La verificación se realiza localmente. El código se deriva del UUID del firmware o, si falta, del identificador de Windows. Si cambia el identificador, solicita una nueva emisión.
 
-El plan gratis se renueva a medianoche local por perfil de Windows. Cada archivo renombrado, trasladado, apartado o eliminado y cada aviso TXT creado consume un cambio. Se cuentan los anexos y las miniaturas de las carpetas de limpieza. Guardar o exportar una ficha consume un cambio, además de los archivos que se trasladen. Los archivos auxiliares de una ficha forman parte de esa exportación. Buscar, previsualizar, deshacer y restaurar no consume cupo. La activación no requiere conexión ni envía identificadores a ningún servidor.
+El plan gratis comparte 50 cambios por equipo entre todas las cuentas y copias de esta versión. El primer cambio inicia un plazo de 24 horas de funcionamiento. La suspensión cuenta y el tiempo apagado queda fuera. Si se reinicia Windows mientras la aplicación está cerrada se puede perder tiempo sin registrar y la renovación puede tardar más. Cambiar el calendario o reinstalar GestorMedia conserva el saldo.
+
+Si Windows solicita permisos para iniciar el contador, abre **Apariencia y ajustes → Licencia → Configurar para todos los usuarios**. Se guarda un registro local de uso protegido con DPAPI que se conserva al desinstalar. Si el registro está dañado se bloquean los cambios gratuitos. La protección local tiene límites ante la manipulación del sistema por un administrador. Las licencias con fecha usan el calendario local.
+
+Cada archivo renombrado, trasladado, apartado o eliminado y cada aviso TXT creado consume un cambio. Se cuentan los anexos y las miniaturas de las carpetas de limpieza. Guardar o exportar una ficha consume un cambio, además de los archivos que se trasladen. Los archivos auxiliares de una ficha forman parte de esa exportación. Buscar, previsualizar, deshacer y restaurar no consume cupo. La activación no requiere conexión ni envía identificadores a ningún servidor.
 
 ## Renombrar una serie
 

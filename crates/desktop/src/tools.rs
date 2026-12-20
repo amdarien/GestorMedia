@@ -1,6 +1,15 @@
 use super::*;
 use gestormedia_core::shelf;
 type Export = Box<(shelf::Request, shelf::Plan)>;
+fn cleanup_size(n: u64) -> String {
+    if n < 1024 {
+        format!("{n} B")
+    } else if n < 1024 * 1024 {
+        format!("{:.1} KB", n as f64 / 1024.)
+    } else {
+        bytes(n)
+    }
+}
 fn home() -> PathBuf {
     data()
         .parent()
@@ -21,6 +30,7 @@ pub struct Row {
     size: u64,
 }
 pub enum Output {
+    Deleted(usize, Vec<(String, String)>),
     Saved(String),
     Export(Export),
     Rows(Vec<Row>, bool, String),
@@ -34,6 +44,8 @@ pub enum Pending {
 }
 #[derive(Default)]
 pub struct Tools {
+    hold: Hold,
+    report: String,
     root: String,
     pattern: String,
     rows: Vec<Row>,
@@ -41,6 +53,110 @@ pub struct Tools {
     dest: String,
     jobs: Vec<Job>,
     pub confirm: Option<Pending>,
+}
+#[derive(Default)]
+struct Hold {
+    started: Option<(f64, bool, usize)>,
+}
+impl Hold {
+    fn button(&mut self, ui: &mut Ui, count: usize) -> bool {
+        let p = palette();
+        let (r, res) = ui.allocate_exact_size(vec2(224., 36.), Sense::click_and_drag());
+        let (now, focused, escape, start, down, space, pressed) = ui.input(|i| {
+            (
+                i.time,
+                i.focused,
+                i.key_pressed(Key::Escape),
+                i.pointer.primary_pressed(),
+                i.pointer.primary_down(),
+                i.key_down(Key::Space),
+                i.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        eframe::egui::Event::Key {
+                            key: Key::Space,
+                            pressed: true,
+                            repeat: false,
+                            ..
+                        }
+                    )
+                }),
+            )
+        });
+        let pointer = res.is_pointer_button_down_on() && res.contains_pointer() && down;
+        let keyboard = res.has_focus() && space;
+        let enabled = ui.is_enabled() && count > 0;
+        let mut progress = 0.;
+        if !enabled || !focused || escape {
+            self.started = None;
+        } else {
+            if start && pointer {
+                self.started = Some((now, false, count));
+            } else if pressed && keyboard {
+                self.started = Some((now, true, count));
+            }
+            if let Some((begin, key, n)) = self.started {
+                if count != n || !(if key { keyboard } else { pointer }) {
+                    self.started = None;
+                } else {
+                    progress = ((now - begin) / 2.).clamp(0., 1.) as f32;
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+        let color = if enabled { p.error } else { p.dim };
+        let pen = ui.painter();
+        pen.rect_filled(
+            r,
+            10.,
+            color.gamma_multiply(if res.hovered() { 0.17 } else { 0.08 }),
+        );
+        pen.rect_stroke(
+            r,
+            10.,
+            Stroke::new(
+                if res.has_focus() { 2.0_f32 } else { 1.0 },
+                color.gamma_multiply(0.8),
+            ),
+            StrokeKind::Inside,
+        );
+        let name = "Eliminar permanentemente";
+        let label = if self.started.is_some() {
+            format!("Mantén pulsado  ·  {} %", (progress * 100.).floor() as u32)
+        } else {
+            name.into()
+        };
+        let font = FontId::proportional(14.);
+        pen.text(
+            r.center(),
+            Align2::CENTER_CENTER,
+            &label,
+            font.clone(),
+            color,
+        );
+        if progress > 0. {
+            let mut clip = r;
+            clip.max.x = r.left() + r.width() * progress;
+            let fill = pen.with_clip_rect(clip.intersect(ui.clip_rect()));
+            fill.rect_filled(r, 10., color);
+            let ink = if color.r() as u32 + color.g() as u32 + color.b() as u32 > 400 {
+                Color32::BLACK
+            } else {
+                Color32::WHITE
+            };
+            fill.text(r.center(), Align2::CENTER_CENTER, &label, font, ink);
+        }
+        res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, name));
+        if enabled {
+            res.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Mantén pulsado 2 segundos con el ratón o la barra espaciadora. Suelta para cancelar.");
+        }
+        if progress >= 1. {
+            self.started = None;
+            true
+        } else {
+            false
+        }
+    }
 }
 fn bins(msg: String) -> Result<Event, String> {
     let rows = inventory::bins(&data())
@@ -57,14 +173,47 @@ fn bins(msg: String) -> Result<Event, String> {
     Ok(Event::Tool(Output::Rows(rows, true, msg)))
 }
 impl Desktop {
+    pub fn reset_hold(&mut self) {
+        self.tools.hold.started = None;
+    }
+    pub fn cleanup_sample(&mut self) {
+        self.tools.pattern = ".nfo".into();
+        self.tools.root = r"D:\Series".into();
+        self.tools.rows = (1..=5)
+            .map(|n| Row {
+                path: format!(r"D:\Series\Horizonte\Horizonte S01E{n:02}.nfo"),
+                key: String::new(),
+                stamp: String::new(),
+                selected: n <= 2,
+                size: 2048,
+            })
+            .collect();
+    }
     pub fn tool_result(&mut self, result: Output) {
         match result {
+            Output::Deleted(total, failed) => {
+                let mut msg = format!("Eliminados {} de {total}", total - failed.len());
+                if let Some((path, reason)) = failed.first() {
+                    msg.push_str(&format!(" · Primer error en {path} · {reason}"));
+                }
+                let keep: std::collections::HashSet<_> =
+                    failed.into_iter().map(|(path, _)| path).collect();
+                self.tools.rows.retain_mut(|r| {
+                    let retain = !r.selected || keep.contains(&r.key);
+                    r.selected = false;
+                    retain
+                });
+                self.status = msg.clone();
+                self.tools.report = msg;
+            }
             Output::Saved(path) => self.status = format!("Guardado en {path}"),
             Output::Export(pair) => {
                 self.tools.confirm = Some(Pending::Export(pair));
                 self.status = "Revisa los archivos que se guardarán".into()
             }
             Output::Rows(rows, bin, msg) => {
+                self.tools.report.clear();
+                self.tools.hold.started = None;
                 self.tools.bin = bin;
                 self.tools.rows = rows;
                 self.status = msg
@@ -80,21 +229,33 @@ impl Desktop {
         }
     }
     pub fn clean_ui(&mut self, ui: &mut Ui) {
+        let mut filters_changed = false;
+        let compact = ui.available_width() < 700.;
+        if compact {
+            ui.spacing_mut().button_padding.x = 7.;
+            ui.spacing_mut().text_edit_width = 135.;
+        }
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.heading("Metadatos y residuos");
-            muted(
-                ui,
-                "Filtra por extensión o nombre. Revisa las rutas antes de apartar archivos.",
-            );
+            if !compact {
+                ui.heading("Metadatos y residuos");
+                muted(
+                    ui,
+                    "Busca por extensión o nombre y marca los elementos que quieras limpiar.",
+                );
+            }
             ui.horizontal_wrapped(|ui| {
-                ui.add(TextEdit::singleline(&mut self.tools.root).hint_text("Carpeta o disco"));
+                filters_changed |= ui
+                    .add(TextEdit::singleline(&mut self.tools.root).hint_text("Carpeta o disco"))
+                    .changed();
                 if ui.button("Elegir carpeta").clicked() {
                     if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                        filters_changed = true;
                         self.tools.root = p.display().to_string()
                     }
                 }
                 if ui.button("Todos los discos locales").clicked() {
+                    filters_changed = true;
                     self.tools.root = self
                         .drives
                         .iter()
@@ -105,12 +266,15 @@ impl Desktop {
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                ui.add(
-                    TextEdit::singleline(&mut self.tools.pattern)
-                        .hint_text("Ej. .nfo, .trickplay, thumb.jpg"),
-                );
+                filters_changed |= ui
+                    .add(
+                        TextEdit::singleline(&mut self.tools.pattern)
+                            .hint_text("Ej. .nfo, .trickplay, thumb.jpg"),
+                    )
+                    .changed();
                 for tag in [".nfo", ".trickplay", "thumb.jpg", "*-thumb.jpg"] {
                     if ui.button(tag).clicked() {
+                        filters_changed = true;
                         let mut tags: Vec<_> = self
                             .tools
                             .pattern
@@ -146,6 +310,7 @@ impl Desktop {
                     .collect();
                 ui.add_enabled_ui(!patterns.is_empty() && !roots.is_empty(), |ui| {
                     if primary(ui, "Buscar archivos") {
+                        self.tools.report.clear();
                         self.tools.rows.clear();
                         self.start("Buscando archivos", move |tx, stop| {
                             let mut rows = Vec::new();
@@ -198,13 +363,21 @@ impl Desktop {
                 }
             });
         });
+        if filters_changed && !self.tools.bin {
+            self.tools.rows.clear();
+            self.tools.report.clear();
+            self.tools.hold.started = None;
+        }
+        if !self.tools.report.is_empty() {
+            ui.strong(&self.tools.report);
+        }
         if self.tools.rows.is_empty() {
             muted(
                 ui,
                 if self.tools.bin {
                     "La cuarentena está vacía."
                 } else {
-                    "Los resultados aparecerán aquí. Selecciona los que quieras apartar en cuarentena."
+                    "Busca archivos y selecciona los que quieras apartar o eliminar."
                 },
             );
             return;
@@ -216,6 +389,7 @@ impl Desktop {
             .filter(|r| r.selected)
             .fold(0u64, |n, r| n.saturating_add(r.size));
         let count = self.tools.rows.iter().filter(|r| r.selected).count();
+        let mut delete = false;
         ui.horizontal_wrapped(|ui| {
             ui.strong(if self.tools.bin {
                 "Cuarentena"
@@ -223,30 +397,43 @@ impl Desktop {
                 "Resultados"
             });
             if ui.button("Todos").clicked() {
+                self.tools.hold.started = None;
                 self.tools.rows.iter_mut().for_each(|r| r.selected = true)
             }
             if ui.button("Ninguno").clicked() {
+                self.tools.hold.started = None;
                 self.tools.rows.iter_mut().for_each(|r| r.selected = false)
             }
-            ui.add_enabled_ui(count > 0, |ui| {
-                if self.tools.bin {
+            if compact {
+                ui.end_row();
+            }
+            if self.tools.bin {
+                ui.add_enabled_ui(count > 0, |ui| {
                     if ui.button("Restaurar").clicked() {
                         self.tools.confirm = Some(Pending::Clean("restore"))
                     }
                     if ui.button("Eliminar definitivamente").clicked() {
                         self.tools.confirm = Some(Pending::Clean("purge"))
                     }
-                } else if primary(ui, "Apartar en cuarentena") {
-                    self.tools.confirm = Some(Pending::Clean("stage"))
-                }
-            });
+                });
+            } else {
+                ui.add_enabled_ui(count > 0, |ui| {
+                    if primary(ui, "Apartar en cuarentena") {
+                        self.tools.confirm = Some(Pending::Clean("stage"));
+                    }
+                });
+                delete = self.tools.hold.button(ui, count);
+            }
         });
+        if !self.tools.bin && count > 0 {
+            ui.colored_label(palette().error,"Mantén pulsado 2 segundos para borrar sin pasar por la cuarentena ni la papelera. Suelta para cancelar.");
+        }
         muted(
             ui,
             format!(
                 "Seleccionados   {count} de {}   ·   {}. Comprueba las rutas.",
                 self.tools.rows.len(),
-                bytes(selected_bytes)
+                cleanup_size(selected_bytes)
             ),
         );
         ScrollArea::vertical().max_height(420.).show_rows(
@@ -257,14 +444,40 @@ impl Desktop {
                 for i in r {
                     let row = &mut self.tools.rows[i];
                     ui.horizontal(|ui| {
-                        ui.checkbox(&mut row.selected, "");
-                        muted(ui, bytes(row.size));
+                        if ui.checkbox(&mut row.selected, "").changed() {
+                            self.tools.hold.started = None;
+                            delete = false;
+                        }
+                        muted(ui, cleanup_size(row.size));
                         ui.add(Label::new(&row.path).truncate())
                             .on_hover_text(&row.path);
                     });
                 }
             },
         );
+        if delete
+            && !self.smoke
+            && !self.tools.bin
+            && self.tools.confirm.is_none()
+            && self.rx.is_none()
+        {
+            let items: Vec<_> = self
+                .tools
+                .rows
+                .iter()
+                .filter(|r| r.selected)
+                .map(|r| (r.key.clone(), r.stamp.clone()))
+                .collect();
+            self.tools.report.clear();
+            self.mutating = true;
+            self.start("Eliminando archivos", move |tx, _| {
+                let failed = inventory::delete_reviewed(&data(), &items, &|done| {
+                    let _ = tx.send(Event::Progress(done, items.len()));
+                })
+                .map_err(|e| e.to_string())?;
+                Ok(Event::Tool(Output::Deleted(items.len(), failed)))
+            });
+        }
     }
     pub fn transfer_ui(&mut self, ui: &mut Ui) {
         card().show(ui,|ui|{
@@ -555,4 +768,98 @@ impl Desktop {
             }
         }
     }
+}
+
+#[test]
+fn hold_requires_continuous_press() {
+    use eframe::egui::Event as Input;
+    let ctx = Context::default();
+    let mut hold = Hold::default();
+    let pos = pos2(80., 24.);
+    let press = |pressed| Input::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    let mut frame = |t, focused, events, count| {
+        let mut fired = false;
+        let _ = ctx.run(
+            RawInput {
+                time: Some(t),
+                focused,
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    fired |= hold.button(ui, count);
+                });
+            },
+        );
+        fired
+    };
+    frame(0., true, vec![Input::PointerMoved(pos)], 2);
+    assert!(!frame(0.1, true, vec![press(true)], 2));
+    assert!(!frame(1.99, true, vec![press(false)], 2));
+    frame(2., true, vec![press(true)], 2);
+    frame(2.5, true, vec![Input::PointerMoved(pos2(400., 400.))], 2);
+    assert!(!frame(4.1, true, vec![Input::PointerMoved(pos)], 2));
+    frame(4.2, true, vec![press(false)], 2);
+    frame(4.3, true, vec![press(true)], 2);
+    assert!(!frame(6.4, false, vec![], 2));
+    frame(6.5, true, vec![press(false)], 2);
+    frame(6.6, true, vec![press(true)], 2);
+    assert!(!frame(8.61, true, vec![], 0));
+    frame(8.7, true, vec![press(false)], 2);
+    frame(8.8, true, vec![press(true)], 2);
+    assert!(!frame(10.7, true, vec![], 2));
+    assert!(frame(10.9, true, vec![], 2));
+    assert!(!frame(13., true, vec![], 2));
+}
+#[test]
+fn permanent_only_deletes_unchanged_selection() {
+    use std::fs;
+    let root = std::env::current_dir().unwrap().join(format!(
+        "gm-clean-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&root).unwrap();
+    let media = root.join("Media");
+    fs::create_dir(&media).unwrap();
+    for name in ["episode.nfo", "keep.nfo", "thumb.jpg", "episode.mp4"] {
+        fs::write(media.join(name), name).unwrap();
+    }
+    let tree = media.join("episode.trickplay");
+    fs::create_dir(&tree).unwrap();
+    fs::write(tree.join("one.jpg"), "pic").unwrap();
+    let report = cleanup::search(
+        &media,
+        vec![".nfo".into(), "thumb.jpg".into(), ".trickplay".into()],
+        &|| true,
+        &|_, _, _| {},
+    )
+    .unwrap();
+    let mut items: Vec<_> = report
+        .rows
+        .into_iter()
+        .filter(|r| !r.path.ends_with("keep.nfo"))
+        .map(|r| (r.path, r.stamp))
+        .collect();
+    assert_eq!(items.len(), 3);
+    fs::write(media.join("thumb.jpg"), "changed since search").unwrap();
+    items.push((media.display().to_string(), String::new()));
+    let data = root.join("data");
+    let errors = inventory::delete_reviewed(&data, &items, &|_| {}).unwrap();
+    assert_eq!(errors.len(), 2);
+    assert!(!media.join("episode.nfo").exists() && !tree.exists());
+    for name in ["keep.nfo", "thumb.jpg", "episode.mp4"] {
+        assert!(media.join(name).is_file());
+    }
+    assert!(inventory::bins(&data).unwrap().is_empty());
+    fs::remove_dir_all(root).unwrap();
 }

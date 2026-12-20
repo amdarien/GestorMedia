@@ -566,6 +566,40 @@ pub fn bins(dir: &Path) -> Result<Vec<Bin>> {
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
+/// Permanently remove reviewed search hits. Keep this separate from the legacy
+/// string-based commands so it cannot be invoked by an old cleanup action.
+pub fn delete_reviewed(
+    dir: &Path,
+    items: &[(String, String)],
+    progress: &dyn Fn(usize),
+) -> Result<Vec<(String, String)>> {
+    let conn = db(dir)?;
+    let _lock = changes_lock(dir)?;
+    let mut failed = vec![];
+    for (i, (key, stamp)) in items.iter().enumerate() {
+        let result = (|| -> Result<()> {
+            let path = Path::new(key);
+            crate::cleanup::safe_input(path)?;
+            if path.is_dir() {
+                if !key.to_lowercase().ends_with(".trickplay") || !stamp.starts_with("trick:") {
+                    return Err("Carpeta no admitida".into());
+                }
+                // purge checks the entire tree before removing any thumbnails.
+            } else if crate::history::signature(path)? != *stamp {
+                return Err("Ha cambiado desde la búsqueda".into());
+            }
+            crate::cleanup::purge(path, stamp)
+        })();
+        log_event(&conn, key, "delete", &result)?;
+        if let Err(e) = result {
+            failed.push((key.clone(), e.to_string()));
+        }
+        if i % 64 == 0 || i + 1 == items.len() {
+            progress(i + 1);
+        }
+    }
+    Ok(failed)
+}
 pub fn clean(dir: &Path, items: Vec<(String, String)>, action: &str) -> Result<Vec<String>> {
     clean_with(dir, items, action, &|_, _| {
         Err("Papelera no disponible".into())

@@ -1007,6 +1007,9 @@ impl eframe::App for Desktop {
         if self.smoke && self.rx.is_none() {
             assert!(self.scan.is_some(), "Análisis de prueba interrumpido");
             if self.smoke_frame == 0 {
+                if std::env::var_os("GESTORMEDIA_CLEAN_TEST").is_some() {
+                    self.cleanup_sample();
+                }
                 self.tab = 0;
                 self.drives = vec![
                     Drive {
@@ -1238,6 +1241,9 @@ impl eframe::App for Desktop {
                 });
             });
         self.sidebar(ctx, busy);
+        if self.tab != 4 || busy || self.tools.confirm.is_some() {
+            self.reset_hold();
+        }
         CentralPanel::default()
             .frame(
                 Frame::new()

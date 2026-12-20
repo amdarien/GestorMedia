@@ -1,5 +1,9 @@
 # Novedades de GestorMedia
 
+## 2.2.0 · Limpieza y organización de series
+- En Limpieza, marca los resultados y mantén pulsado «Eliminar permanentemente» durante dos segundos. Suelta antes de que se llene el botón para cancelar. El borrado omite la papelera y la cuarentena.
+- Se comprueba cada elemento antes de eliminarlo. Los elementos que cambiaron desde la búsqueda permanecen en la lista.
+
 ## 2.1.9 · Elegir carpeta
 - Elegir carpeta revisa la carpeta principal y sus subcarpetas inmediatas. Abre Subcarpetas para consultar las temporadas incluidas o entrar en otra carpeta.
 - Usa Varias carpetas para seleccionar temporadas concretas de una misma serie.

@@ -1,5 +1,10 @@
 # Novedades de GestorMedia
 
+## 2.1.3 · Conflictos y capítulos pendientes
+- Los conflictos aparecen primero. El menú del botón derecho permite mover el archivo a Error y deshacer desde Historial.
+- Los capítulos ausentes entre episodios conocidos pueden generar avisos TXT al confirmar el lote. Puedes desactivar esta opción en Renombrar.
+- Iconos de ventana para Windows, acceso directo actualizado y asistentes de instalación y desinstalación con diseño Obsidian.
+
 ## 2.1.2 · Ventana integrada e icono Obsidian
 - Barra superior única con controles de ventana, arrastre y doble clic para maximizar y restaurar.
 - Icono Obsidian unificado para la aplicación, el menú Inicio y el instalador.

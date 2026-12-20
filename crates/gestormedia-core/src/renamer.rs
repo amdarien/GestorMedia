@@ -521,7 +521,7 @@ pub(crate) fn run_moves(
     Ok(())
 }
 
-fn decorate_name(name: &str, prefix: &str, suffix: &str) -> String {
+pub(crate) fn decorate_name(name: &str, prefix: &str, suffix: &str) -> String {
     if name.is_empty() {
         return String::new();
     }
@@ -530,7 +530,7 @@ fn decorate_name(name: &str, prefix: &str, suffix: &str) -> String {
     format!("{prefix}{stem}{suffix}{ext}")
 }
 
-fn validate_filename(name: &str) -> Option<String> {
+pub(crate) fn validate_filename(name: &str) -> Option<String> {
     if name.encode_utf16().count() > 255 || name.chars().any(char::is_control) {
         return Some("Nombre demasiado largo o con caracteres de control".into());
     }

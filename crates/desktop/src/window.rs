@@ -279,3 +279,40 @@ mod tests {
             .any(|c| matches!(c, ViewportCommand::StartDrag)));
     }
 }
+#[cfg(windows)]
+pub fn set_class_icons(hwnd: isize) {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetModuleHandleW(name: *const u16) -> isize;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn LoadImageW(
+            instance: isize,
+            name: *const u16,
+            kind: u32,
+            w: i32,
+            h: i32,
+            flags: u32,
+        ) -> isize;
+        fn SetClassLongPtrW(window: isize, index: i32, value: isize) -> usize;
+        fn GetSystemMetrics(index: i32) -> i32;
+        fn SendMessageW(window: isize, msg: u32, w: usize, l: isize) -> isize;
+    }
+    // Shared resource handles remain valid for the class lifetime. Windows may ask
+    // the class instead of the window for its taskbar or task switcher image.
+    unsafe {
+        let module = GetModuleHandleW(std::ptr::null());
+        if module == 0 {
+            return;
+        }
+        for (index, metric, kind) in [(-14, 11, 1), (-34, 49, 0)] {
+            let size = GetSystemMetrics(metric);
+            let handle = LoadImageW(module, 32512usize as *const u16, 1, size, size, 0x8000);
+            if handle != 0 {
+                SetClassLongPtrW(hwnd, index, handle);
+                SendMessageW(hwnd, 0x80, kind, handle);
+            }
+        }
+    }
+}

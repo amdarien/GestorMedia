@@ -193,6 +193,7 @@ fn material(frame: &eframe::Frame, kind: &str, dark: bool) -> bool {
         _ => 1,
     };
     let hwnd = win.hwnd.get();
+    crate::window::set_class_icons(hwnd);
     // The HWND belongs to this viewport. All inputs live through the synchronous DWM calls.
     unsafe {
         DwmSetWindowAttribute(hwnd, 20, &(dark as i32), 4);

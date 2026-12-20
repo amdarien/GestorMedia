@@ -10,6 +10,12 @@ Elige la carpeta de capítulos en **Renombrar**. También puedes hacer clic dere
 
 Si ya cambiaste los nombres de los vídeos, abre **Opciones** y activa **Recuperar NFO por temporada y capítulo**. Revisa cada pareja en **Vista previa** antes de aplicar. La recuperación por número suelto requiere una única temporada detectada. Los NFO sin asociación y las fichas generales como `tvshow.nfo` permanecen en su sitio. Si hay conflictos, pulsa **Revisar** y luego la fila que quieres corregir. La vista previa se actualiza automáticamente al editar la plantilla, el título o la numeración. Cuando termine, podrás deshacer el lote, elegir otra carpeta o volver al inicio.
 
+### Conflictos y capítulos pendientes
+
+Los archivos con conflictos aparecen primero. Haz clic derecho sobre la fila o el aviso superior y elige **Mover a la carpeta Error**. Tras confirmar, solo el archivo indicado se mueve a la subcarpeta `Error` del lote. Puedes deshacerlo desde **Historial**. Los destinos ocupados se respetan.
+
+**Opciones → Crear TXT de capítulos faltantes** viene activado. Si faltan capítulos entre dos episodios de la misma temporada, verás los nombres de los avisos antes de confirmar. Por ejemplo, si tienes S01E03 y S01E05, se propone `Serie S01E04.txt`. Deshacer conserva los avisos que hayas editado. Por precaución, la generación requiere un lote completo con numeración reconocida o corregida, sin conflictos y con un máximo de 100 avisos.
+
 ## Compilar la aplicación nativa
 
 ```powershell

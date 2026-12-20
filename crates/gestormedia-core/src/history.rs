@@ -1,3 +1,6 @@
+#[path="episode_files.rs"]
+mod episode_files;
+pub use episode_files::missing_notes;
 use super::renamer::{
     build_preview, move_new, prepare, run_moves, ApplyRenameResult, RenameBatchRecord,
     RenamePreviewRequest,
@@ -245,6 +248,7 @@ impl Store {
             return Err(io::Error::other("El historial no coincide con el lote."));
         }
         self.commit(&batch, true)?;
+        self.undo_notes(id);
         Ok(batch.operations.len())
     }
 
@@ -385,7 +389,7 @@ fn verify_folder(from: &Path, to: &Path, undo: bool) -> io::Result<()> {
         .and_then(|v| v.to_str())
         .and_then(|v| v.strip_prefix("Temporada "))
         .is_some_and(|n| n.len() >= 2 && n.bytes().all(|c| c.is_ascii_digit()));
-    if child.parent() != base || (!valid && !child.ends_with(".GestorMedia-Cuarentena")) {
+    if child.parent() != base || (!valid && !child.ends_with(".GestorMedia-Cuarentena") && !child.ends_with("Error")) {
         return Err(io::Error::other("Destino fuera de la carpeta de temporada"));
     }
     if !undo && !child.try_exists()? {

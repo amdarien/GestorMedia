@@ -86,7 +86,13 @@ enum Event {
     Lookup(store::Meta),
     Imported(usize, usize, store::Collection),
     Tool(tools::Output),
-    Preview(Box<RenamePreviewRequest>, RenamePreviewResult, usize),
+    Preview(
+        Box<RenamePreviewRequest>,
+        RenamePreviewResult,
+        usize,
+        Vec<PathBuf>,
+    ),
+    Diverted(Option<usize>, String, Option<store::Update>),
     Duplicates(duplicates::Report),
     Changed(usize, String, Option<store::Update>),
 
@@ -358,7 +364,8 @@ impl Desktop {
                         self.tab = 1
                     }
                 }
-                Event::Preview(req, p, unmatched) => {
+                Event::Preview(req, p, unmatched, notes) => {
+                    self.batch.notes = notes;
                     self.batch.unmatched = unmatched;
                     self.batch.error.clear();
                     self.live.index(&req);
@@ -379,7 +386,40 @@ impl Desktop {
                     self.dups = Some(d)
                 }
 
+                Event::Diverted(video, msg, library) => {
+                    if let Some(i) = video {
+                        if let Some(s) = self.scan.as_mut() {
+                            s.files.remove(i);
+                            self.gaps = model::gaps(s);
+                        }
+                        self.batch.names.remove(i);
+                        self.selected.remove(i);
+                        self.corrections.remove(i);
+                        self.batch.limit = self.selected.len();
+                    }
+                    if let Some(change) = library {
+                        self.library_data.update(change);
+                        self.filter();
+                    }
+                    self.status = msg;
+                    self.dups = None;
+                    self.current = None;
+                    self.browser = Default::default();
+                    self.preview = None;
+                    self.batch.notes.clear();
+                    self.batch.only_conflicts = false;
+                    self.batch.error.clear();
+                    self.live = Default::default();
+                    ctx.request_repaint();
+                }
                 Event::Changed(n, msg, library) => {
+                    if msg.contains("TXT") {
+                        if n == 0 {
+                            self.batch.summary = msg.clone();
+                        } else {
+                            self.batch.summary.push_str(&format!("   ·   {msg}"));
+                        }
+                    }
                     if let Some(undo) = self.batch.changing.take() {
                         self.batch.done = Some((n, undo, ms));
                         self.tab = 2;
@@ -412,6 +452,7 @@ impl Desktop {
         self.batch.changing = Some(undo);
         self.batch.error.clear();
         let prepared = self.preview.take();
+        let notes = std::mem::take(&mut self.batch.notes);
         let expected = self.undo_info.take();
         self.mutating = true;
         self.start(
@@ -422,6 +463,7 @@ impl Desktop {
             },
             move |_, _| {
                 let mut db = Store::for_command(&data()).map_err(|e| e.to_string())?;
+                let mut created = 0;
                 let (n, paths): (usize, Vec<(String, String)>) = if undo {
                     let (_, page) = db.page(0, 1).map_err(|e| e.to_string())?;
                     let last = page.first().ok_or("Sin lotes para deshacer")?;
@@ -437,9 +479,10 @@ impl Desktop {
                     )
                 } else {
                     let (req, preview) = prepared.ok_or("Revisa la vista previa")?;
-                    let result = db
-                        .apply_checked(&req, Some(&preview))
+                    let (result, count) = db
+                        .apply_with_notes(&req, &preview, &notes)
                         .map_err(|e| e.to_string())?;
+                    created = count;
                     (
                         result.renamed_count,
                         result
@@ -450,7 +493,13 @@ impl Desktop {
                             .collect(),
                     )
                 };
-                Ok(Self::after_move(n, &paths))
+                let mut event = Self::after_move(n, &paths);
+                if !undo && !notes.is_empty() {
+                    if let Event::Changed(_, msg, _) = &mut event {
+                        msg.push_str(&format!(" · TXT creados {created} de {}", notes.len()));
+                    }
+                }
+                Ok(event)
             },
         )
     }
@@ -975,7 +1024,12 @@ impl eframe::App for Desktop {
         if self.mutating && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose)
         }
-        if !busy && !self.smoke && self.confirm.is_none() && self.tools.confirm.is_none() {
+        if !busy
+            && !self.smoke
+            && self.batch.divert.is_none()
+            && self.confirm.is_none()
+            && self.tools.confirm.is_none()
+        {
             let drops = ctx.input(|i| {
                 i.raw
                     .dropped_files
@@ -1112,7 +1166,11 @@ impl eframe::App for Desktop {
             .show(ctx, |ui| {
                 ui.add_enabled_ui(!busy, |ui| {
                     if self.tab==2 && !self.journal.open && self.batch.done.is_none(){
-                        if compact || ui.available_height()<530.{ScrollArea::vertical().id_salt("rename-page").show(ui,|ui|self.rename(ui));}else{self.rename(ui)}
+                        if compact || ui.available_height()<530.{
+                            let mut page=ScrollArea::vertical().id_salt("rename-page");
+                            if self.batch.scroll_top && self.preview.is_some(){page=page.vertical_scroll_offset(0.);}
+                            page.show(ui,|ui|self.rename(ui));
+                        }else{self.rename(ui)}
                         return;
                     }
                     ui.horizontal(|ui|{
@@ -1152,6 +1210,7 @@ impl eframe::App for Desktop {
                     }
                 });
             });
+        self.error_dialog(ctx);
         if let Some(undo) = self.confirm {
             let response = Modal::new(Id::new("confirm")).show(ctx, |ui| {
                 ui.set_max_width(390.);
@@ -1165,18 +1224,49 @@ impl eframe::App for Desktop {
                         ui.label(text);
                     };
                 } else if let Some((_, p)) = &self.preview {
-                    ui.label(format!(
-                        "Se cambiarán {} nombres de archivo en esta carpeta.",
-                        p.ready_count
-                    ));
+                    if p.ready_count > 0 {
+                        ui.label(format!(
+                            "Se cambiarán {} nombres de archivo en esta carpeta.",
+                            p.ready_count
+                        ));
+                    } else {
+                        ui.label("Solo se crearán los avisos de capítulos pendientes.");
+                    }
                     ui.label(&self.scan.as_ref().unwrap().directory);
                     ui.label(&self.batch.summary);
+                    if !self.batch.notes.is_empty() {
+                        ui.label(if self.batch.notes.len() == 1 {
+                            "Se creará un aviso TXT.".to_owned()
+                        } else {
+                            format!("Se crearán {} avisos TXT.", self.batch.notes.len())
+                        });
+                        ScrollArea::vertical().max_height(120.).show(ui, |ui| {
+                            for path in &self.batch.notes {
+                                ui.monospace(
+                                    path.file_name().unwrap_or_default().to_string_lossy(),
+                                );
+                            }
+                        });
+                    }
                 }
                 ui.horizontal(|ui| {
                     if ui.button("Cancelar").clicked() {
                         self.confirm = None;
                     }
-                    if primary(ui, if undo { "Deshacer" } else { "Renombrar" }) {
+                    if primary(
+                        ui,
+                        if undo {
+                            "Deshacer"
+                        } else if self
+                            .preview
+                            .as_ref()
+                            .is_some_and(|(_, p)| p.ready_count == 0)
+                        {
+                            "Crear TXT"
+                        } else {
+                            "Renombrar"
+                        },
+                    ) {
                         self.confirm = None;
                         self.change(undo)
                     }

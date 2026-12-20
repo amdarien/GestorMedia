@@ -332,3 +332,102 @@ fn live_movie_pattern_and_invalid_input() {
     wait_preview(&mut app, &ctx);
     assert!(app.preview.is_none() && !app.batch.error.is_empty());
 }
+#[test]
+fn gaps_create_only_missing_and_preserve_user_notes() {
+    let s = Sample::new();
+    for n in [1, 2, 3, 5, 6, 7] {
+        s.add(&format!("Tiro de Gracia 1x{n:02}.mp4"));
+    }
+    let mut req = s.req();
+    req.default_name = "Tiro de Gracia".into();
+    let p = build_preview(&req);
+    let notes = gestormedia_core::history::missing_notes(&req, &p);
+    assert_eq!(notes, vec![s.dir.join("Tiro de Gracia S01E04.txt")]);
+    let mut db = s.db();
+    let (r, count) = db.apply_with_notes(&req, &p, &notes).unwrap();
+    assert_eq!(count, 1);
+    assert!(notes[0].is_file());
+    db.undo(&r.batch.batch_id).unwrap();
+    assert!(!notes[0].exists());
+    fs::write(&notes[0], "Personal").unwrap();
+    assert!(gestormedia_core::history::missing_notes(&req, &p).is_empty());
+    assert!(db.apply_with_notes(&req, &p, &notes).is_err());
+    assert_eq!(fs::read_to_string(&notes[0]).unwrap(), "Personal");
+}
+#[test]
+fn already_renamed_only_notes_and_edited_copy() {
+    let s = Sample::new();
+    for n in [1, 3, 5] {
+        s.add(&format!("The Bible S01E{n:02}.mkv"));
+    }
+    let req = s.req();
+    let p = build_preview(&req);
+    assert_eq!(p.ready_count, 0);
+    let notes = gestormedia_core::history::missing_notes(&req, &p);
+    let mut db = s.db();
+    let (r, count) = db.apply_with_notes(&req, &p, &notes).unwrap();
+    assert_eq!(count, 2);
+    fs::write(&notes[0], "Revisión").unwrap();
+    db.undo(&r.batch.batch_id).unwrap();
+    assert!(notes[0].exists() && !notes[1].exists());
+}
+#[test]
+fn error_first_and_reversible() {
+    let s = Sample::new();
+    s.add("A 1x01.mp4");
+    s.add("B 1x02.mp4");
+    s.add("C 1x02.mp4");
+    let req = s.req();
+    let p = build_preview(&req);
+    let mut b = batch::Batch::default();
+    b.preview(&p);
+    assert_eq!(b.order, vec![1, 2, 0]);
+    assert_eq!(b.conflicts.len(), 2);
+    let mut db = s.db();
+    let dest = db.to_error(&req.items[1]).unwrap();
+    assert!(PathBuf::from(dest).is_file());
+    let id = db.page(0, 1).unwrap().1[0].batch_id.clone();
+    db.undo(&id).unwrap();
+    assert!(s.dir.join("B 1x02.mp4").is_file());
+    s.add("Error/B 1x02.mp4");
+    assert!(db.to_error(&req.items[1]).is_err());
+    assert_eq!(
+        fs::read_to_string(s.dir.join("B 1x02.mp4")).unwrap(),
+        "B 1x02.mp4"
+    );
+}
+#[test]
+fn txt_preferences_and_seasons() {
+    let s = Sample::new();
+    for name in [
+        "Serie 1x01.mkv",
+        "Serie 1x03.mkv",
+        "Serie 2x05.mkv",
+        "Serie 2x07.mkv",
+    ] {
+        s.add(name);
+    }
+    let mut app = live_app(&s);
+    let ctx = Context::default();
+    wait_preview(&mut app, &ctx);
+    assert_eq!(app.batch.notes.len(), 2);
+    assert!(app.batch.notes[1].ends_with("The Bible S02E06.txt"));
+    app.prefs.write_gaps = false;
+    app.preview_tick(&ctx, true);
+    wait_preview(&mut app, &ctx);
+    assert!(app.batch.notes.is_empty());
+}
+#[test]
+fn numbered_title_gap() {
+    let s = Sample::new();
+    for n in [1, 2, 3, 5, 6, 7] {
+        s.add(&format!("{n} Tiro de Gracia.mp4"));
+    }
+    let mut r = s.req();
+    r.default_name = "Tiro de Gracia".into();
+    let p = build_preview(&r);
+    assert_eq!(
+        gestormedia_core::history::missing_notes(&r, &p),
+        vec![s.dir.join("Tiro de Gracia S01E04.txt")]
+    );
+}

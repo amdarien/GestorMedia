@@ -8,6 +8,10 @@ pub struct Batch {
     pub limit: usize,
     pub error: String,
     pub conflicts: Vec<usize>,
+    pub order: Vec<usize>,
+    pub notes: Vec<PathBuf>,
+    pub scroll_top: bool,
+    pub divert: Option<usize>,
     pub only_conflicts: bool,
     pub summary: String,
     pub unmatched: usize,
@@ -23,6 +27,10 @@ impl Default for Batch {
             limit: 1,
             error: String::new(),
             conflicts: Vec::new(),
+            order: vec![],
+            notes: vec![],
+            scroll_top: false,
+            divert: None,
             only_conflicts: false,
             summary: String::new(),
             unmatched: 0,
@@ -39,6 +47,9 @@ impl Batch {
     pub fn reset(&mut self, n: usize) {
         self.names = vec![String::new(); n];
         self.limit = n;
+        self.notes.clear();
+        self.divert = None;
+        self.order.clear();
         self.done = None;
         self.recover = false;
         self.conflicts.clear();
@@ -72,6 +83,18 @@ impl Batch {
                 _ => self.conflicts.push(i),
             }
         }
+        self.order.clone_from(&self.conflicts);
+        self.scroll_top = !self.conflicts.is_empty();
+        self.order
+            .extend(p.items.iter().enumerate().filter_map(|(i, v)| {
+                matches!(
+                    v.status,
+                    renamer::PreviewStatus::Ready
+                        | renamer::PreviewStatus::Disabled
+                        | renamer::PreviewStatus::Unchanged
+                )
+                .then_some(i)
+            }));
         self.summary = format!("{videos} vídeos   ·   {notes} NFO   ·   {subs} subtítulos");
     }
 }
@@ -89,14 +112,22 @@ impl Desktop {
                     })
                     .size(20.),
                 );
-                ui.label(format!(
-                    "{} {n} archivos en {ms} ms.",
-                    if undone {
-                        "Se restauraron"
+                if n == 0 {
+                    ui.label(if undone {
+                        "Se revisaron los avisos del lote."
                     } else {
-                        "Se renombraron"
-                    }
-                ));
+                        "Avisos de capítulos procesados."
+                    });
+                } else {
+                    ui.label(format!(
+                        "{} {n} archivos en {ms} ms.",
+                        if undone {
+                            "Se restauraron"
+                        } else {
+                            "Se renombraron"
+                        }
+                    ));
+                }
                 if !undone {
                     muted(ui, &self.batch.summary);
                 }

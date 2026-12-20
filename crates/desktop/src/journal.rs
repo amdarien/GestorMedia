@@ -63,6 +63,13 @@ impl Journal {
             return None;
         }
         let (_, batch) = self.rows.first()?;
+        if batch.operations.is_empty() && batch.pattern == "Avisos de capítulos pendientes" {
+            return Some((
+                batch.batch_id.clone(),
+                "Retirar los TXT creados por este lote. Se conservarán los que hayas editado."
+                    .into(),
+            ));
+        }
         let first = batch.operations.first()?;
         Some((
             batch.batch_id.clone(),
@@ -132,7 +139,11 @@ impl Desktop {
                         ui.set_width(ui.available_width());
                         ui.horizontal_wrapped(|ui| {
                             ui.strong(date);
-                            muted(ui, format!("{n} archivos"));
+                            if n == 0 {
+                                muted(ui, &b.pattern);
+                            } else {
+                                muted(ui, format!("{n} archivos"));
+                            }
                             if ui.button("Exportar CSV").clicked() {
                                 if let Some(p) = rfd::FileDialog::new()
                                     .set_file_name("Lote.csv")
@@ -152,14 +163,8 @@ impl Desktop {
                                 && i == 0
                                 && ui.button("Deshacer lote").clicked()
                             {
-                                if let Some(op) = b.operations.first() {
-                                    self.undo_info = Some((
-                                        b.batch_id.clone(),
-                                        format!(
-                                            "Restaurar {n} archivos. Primer cambio\n{}\n→ {}",
-                                            op.to_path, op.from_path
-                                        ),
-                                    ));
+                                if let Some(info) = j.undo_latest() {
+                                    self.undo_info = Some(info);
                                     self.confirm = Some(true);
                                 }
                             }

@@ -134,6 +134,7 @@ impl Desktop {
             self.live.failed = false;
             self.batch.error.clear();
             self.batch.only_conflicts = false;
+            self.batch.notes.clear();
             self.preview = None;
         }
         if self.rx.is_some() || self.scan.is_none() || self.confirm.is_some() {
@@ -151,7 +152,8 @@ impl Desktop {
             self.live.pending = None;
             if !self.live.stale {
                 match result {
-                    Ok(Event::Preview(req, p, n)) => {
+                    Ok(Event::Preview(req, p, n, notes)) => {
+                        self.batch.notes = notes;
                         self.live.index(&req);
                         self.batch.preview(&p);
                         self.batch.unmatched = n;
@@ -214,6 +216,7 @@ impl Desktop {
             }
         }
         let dir = scan.directory.clone();
+        let write_notes = self.prefs.write_gaps;
         let (nfo, subs, recover) = (self.batch.nfo, self.subtitles, self.batch.recover);
         let (tx, rx) = mpsc::channel();
         self.live.pending = Some(rx);
@@ -221,7 +224,12 @@ impl Desktop {
         std::thread::spawn(move || {
             let result = model::companions(&mut req, dir, nfo, subs, recover).map(|n| {
                 let p = renamer::build_preview(&req);
-                Event::Preview(Box::new(req), p, n)
+                let notes = if write_notes {
+                    gestormedia_core::history::missing_notes(&req, &p)
+                } else {
+                    vec![]
+                };
+                Event::Preview(Box::new(req), p, n, notes)
             });
             let _ = tx.send(result);
             ctx.request_repaint();
@@ -243,6 +251,19 @@ impl Desktop {
         changed |= ui.checkbox(&mut self.subtitles, "Subtítulos").changed();
         ui.separator();
         ui.strong("Numeración y formato");
+        let mut write = self.prefs.write_gaps;
+        if ui
+            .checkbox(&mut write, "Crear TXT de capítulos faltantes")
+            .on_hover_text(
+                "Solo huecos internos de cada temporada. Nunca reemplaza un TXT existente.",
+            )
+            .changed()
+        {
+            let mut prefs = self.prefs.clone();
+            prefs.write_gaps = write;
+            self.persist(prefs);
+            changed = true;
+        }
         ui.horizontal(|ui| {
             changed |= ui.checkbox(&mut self.seq, "Secuencial").changed();
             if self.seq {
@@ -528,6 +549,54 @@ impl Desktop {
         });
         changed
     }
+    pub fn error_dialog(&mut self, ctx: &Context) {
+        let Some(i) = self.batch.divert else { return };
+        let Some((req, preview)) = &self.preview else {
+            self.batch.divert = None;
+            return;
+        };
+        if !self.batch.conflicts.contains(&i)
+            || self.rx.is_some()
+            || self.tab != 2
+            || self.confirm.is_some()
+        {
+            self.batch.divert = None;
+            return;
+        }
+        let item = req.items[i].clone();
+        let video = item.companion_suffix.is_none().then(|| self.live.owner[i]);
+        let mut go = false;
+        let mut cancel = false;
+        let response = Modal::new(Id::new("send-error")).show(ctx, |ui| {
+            ui.set_max_width(410.);
+            ui.heading("Mover a la carpeta Error");
+            ui.label("Se moverá solo este archivo. Podrás deshacerlo desde Historial.");
+            ui.monospace(&item.source_path);
+            ui.monospace(format!("→ Error\\{}", preview.items[i].source_name));
+            ui.horizontal(|ui| {
+                cancel = ui.button("Cancelar").clicked();
+                go = primary(ui, "Mover a Error");
+            });
+        });
+        if response.should_close() || go || cancel {
+            self.batch.divert = None;
+        }
+        if go {
+            self.mutating = true;
+            self.start("Moviendo a Error", move |_, _| {
+                let mut db = Store::for_command(&data()).map_err(|e| e.to_string())?;
+                let dest = db.to_error(&item).map_err(|e| e.to_string())?;
+                let update = store::db(&data())
+                    .and_then(|mut db| store::moved(&mut db, &[(item.source_path, dest)]));
+                let msg = if update.is_ok() {
+                    "Archivo movido a Error. Puedes deshacerlo desde Historial."
+                } else {
+                    "Archivo movido a Error. Vuelve a analizar la biblioteca."
+                };
+                Ok(Event::Diverted(video, msg.into(), update.ok()))
+            });
+        }
+    }
     fn table(&mut self, ui: &mut Ui) {
         let p = palette();
         let w = ui.available_width() - 2.;
@@ -614,17 +683,17 @@ impl Desktop {
                 .available_height()
                 .max(150.)
                 .min(ui.ctx().screen_rect().height().max(200.));
-            ScrollArea::vertical()
-                .id_salt("live-rows")
-                .max_height(max)
-                .auto_shrink([false, true])
-                .show_rows(ui, row_h, len, |ui, range| {
+            let mut rows = ScrollArea::vertical().id_salt("live-rows");
+            if std::mem::take(&mut self.batch.scroll_top) {
+                rows = rows.vertical_scroll_offset(0.);
+            }
+            rows.max_height(max).auto_shrink([false, true]).show_rows(
+                ui,
+                row_h,
+                len,
+                |ui, range| {
                     for row in range {
-                        let i = if self.batch.only_conflicts {
-                            self.batch.conflicts[row]
-                        } else {
-                            row
-                        };
+                        let i = self.batch.order[row];
                         let item = &preview.items[i];
                         let (r, res) = ui
                             .allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
@@ -758,6 +827,14 @@ impl Desktop {
                         );
                         pen.rect_filled(badge, 5., ink.gamma_multiply(0.15));
                         pen.galley(badge.center() - tag.size() / 2., tag, ink);
+                        if row < self.batch.conflicts.len() && item.status != MissingSource {
+                            res.context_menu(|ui| {
+                                if ui.button("Mover a la carpeta Error…").clicked() {
+                                    self.batch.divert = Some(i);
+                                    ui.close_menu();
+                                }
+                            });
+                        }
                         if res
                             .on_hover_cursor(CursorIcon::PointingHand)
                             .on_hover_ui(|ui| {
@@ -773,7 +850,8 @@ impl Desktop {
                             self.live.edit = self.live.owner.get(i).copied();
                         }
                     }
-                });
+                },
+            );
         });
     }
     fn edit_row(&mut self, ctx: &Context) -> bool {
@@ -897,7 +975,13 @@ impl Desktop {
                         self.status = "No hay un lote para deshacer.".into();
                     }
                 }
-                let title = if n == 0 {
+                let notes_only = ready == 0
+                    && conflicts == 0
+                    && self.preview.is_some()
+                    && !self.batch.notes.is_empty();
+                let title = if notes_only {
+                    "Crear avisos TXT".to_owned()
+                } else if n == 0 {
                     "Aplicar cambios".to_string()
                 } else if conflicts > 0 {
                     format!("Revisar ({conflicts})")
@@ -908,9 +992,10 @@ impl Desktop {
                         format!("Aplicar a {ready} archivos")
                     }
                 };
-                if action(ui, &title, true, can || conflicts > 0) {
+                if action(ui, &title, true, can || conflicts > 0 || notes_only) {
                     if conflicts > 0 {
                         self.batch.only_conflicts = true;
+                        self.batch.scroll_top = true;
                     } else {
                         apply = true;
                     }
@@ -929,7 +1014,36 @@ impl Desktop {
             }
             return;
         }
-        let mut changed = self.rules(ui);
+        if let Some(first) = self
+            .batch
+            .conflicts
+            .first()
+            .and_then(|i| self.preview.as_ref()?.1.items.get(*i))
+        {
+            ui.horizontal_wrapped(|ui| {
+                let text = format!(
+                    "{} · {}",
+                    first.source_name,
+                    first.message.as_deref().unwrap_or("Revisa el nombre")
+                );
+                let res = ui
+                    .add(
+                        Label::new(RichText::new(&text).color(p.warning))
+                            .wrap()
+                            .sense(Sense::click()),
+                    )
+                    .on_hover_text(text);
+                if first.status != MissingSource {
+                    res.context_menu(|ui| {
+                        if ui.button("Mover a la carpeta Error…").clicked() {
+                            self.batch.divert = self.batch.conflicts.first().copied();
+                            ui.close_menu();
+                        }
+                    });
+                }
+            });
+        }
+        let mut changed = false;
         if !self.batch.error.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(p.error, &self.batch.error);
@@ -938,7 +1052,9 @@ impl Desktop {
                 }
             });
         }
-        if conflicts > 0
+        changed |= self.rules(ui);
+        if !self.batch.notes.is_empty()
+            || conflicts > 0
             || (self.preview.is_some()
                 && (self.batch.unmatched > 0
                     || ready == 0
@@ -951,7 +1067,7 @@ impl Desktop {
                 muted(ui, &self.batch.summary);
                 if conflicts > 0 {
                     ui.toggle_value(&mut self.batch.only_conflicts, "Solo conflictos");
-                    muted(ui, "Pulsa una fila para corregirla.");
+                    muted(ui, "Clic para corregir · Clic derecho para mover a Error");
                 }
                 if self.batch.unmatched > 0 {
                     ui.colored_label(
@@ -959,7 +1075,22 @@ impl Desktop {
                         format!("{} NFO sin asociar", self.batch.unmatched),
                     );
                 }
-                if ready == 0 && conflicts == 0 {
+                if let Some(path) = self.batch.notes.first() {
+                    ui.colored_label(
+                        p.accent,
+                        format!(
+                            "{} TXT {} · {}",
+                            self.batch.notes.len(),
+                            if self.batch.notes.len() == 1 {
+                                "pendiente"
+                            } else {
+                                "pendientes"
+                            },
+                            path.file_name().unwrap_or_default().to_string_lossy()
+                        ),
+                    );
+                }
+                if ready == 0 && conflicts == 0 && self.batch.notes.is_empty() {
                     muted(ui, "Sin cambios");
                     if ui.button("Otra carpeta").clicked() {
                         self.pick_batch();
@@ -970,7 +1101,12 @@ impl Desktop {
         self.table(ui);
         changed |= self.edit_row(ui.ctx());
         self.preview_tick(ui.ctx(), changed);
-        if apply && !changed && self.preview.as_ref().is_some_and(|(_, r)| r.can_apply) {
+        if apply
+            && !changed
+            && self.preview.as_ref().is_some_and(|(_, r)| {
+                r.can_apply || (r.conflict_count == 0 && !self.batch.notes.is_empty())
+            })
+        {
             self.confirm = Some(false);
         }
     }

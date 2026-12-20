@@ -26,6 +26,7 @@ pub struct Settings {
     pub motion: bool,
     pub updates: bool,
     pub show_gaps: bool,
+    pub write_gaps: bool,
     pub prefer_list: bool,
 }
 impl Default for Settings {
@@ -37,6 +38,7 @@ impl Default for Settings {
             motion: true,
             updates: true,
             show_gaps: true,
+            write_gaps: true,
             prefer_list: false,
         }
     }

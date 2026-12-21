@@ -1,16 +1,16 @@
 # GestorMedia
 
-Aplicación de escritorio para Windows que organiza películas, series y novelas almacenadas en discos locales. La versión 2.2.0 para Windows x64 usa Rust, egui y SQLite. [Descargar el instalador](https://fluxair.pages.dev/GestorMedia-2.2.0-Instalador.exe).
+Aplicación de escritorio para Windows que organiza películas, series y novelas almacenadas en discos locales. La versión 2.2.5 para Windows x64 usa Rust, egui y SQLite. [Descargar el instalador](https://fluxair.pages.dev/GestorMedia-2.2.5-Instalador.exe).
 
 Consulta las [novedades](CHANGELOG.md) o [las versiones anteriores](https://github.com/amdarien/GestorMedia/releases).
 
-## Prueba independiente de licencias 2.2.2
-
-Compila con `cargo build --manifest-path crates/desktop/Cargo.toml --release --locked --features trial` y coloca el ejecutable en una carpeta propia. La prueba guarda su catálogo junto al ejecutable y mantiene su licencia y sus credenciales separadas de la instalación estable.
+## Licencia por equipo
 
 En **Apariencia y ajustes → Licencia**, copia el código del equipo. El vendedor entrega un archivo firmado `.gmlic` permanente o válido hasta el final del día indicado. Abre el archivo con **Activar licencia**. La verificación se realiza localmente. El código se deriva del UUID del firmware o, si falta, del identificador de Windows. Si cambia el identificador, solicita una nueva emisión.
 
-El plan gratis comparte 50 cambios por equipo entre todas las cuentas y copias de esta versión. El primer cambio inicia un plazo de 24 horas de funcionamiento. La suspensión cuenta y el tiempo apagado queda fuera. Si se reinicia Windows mientras la aplicación está cerrada se puede perder tiempo sin registrar y la renovación puede tardar más. Cambiar el calendario o reinstalar GestorMedia conserva el saldo.
+Una sola activación da acceso a todas las cuentas del mismo equipo. Cada perfil conserva sus propios datos. Una licencia anterior válida se migra al abrir el perfil que la tenía.
+
+El plan gratis comparte 50 cambios por equipo. Las 24 horas se cuentan desde el primer cambio e incluyen la suspensión y el tiempo apagado. Se mide el tiempo de funcionamiento durante una misma sesión de Windows y el tiempo UTC transcurrido entre arranques. Cambiar el reloj mientras Windows está en marcha no adelanta el cupo. Al funcionar sin servidor, una alteración del reloj entre arranques puede afectar al cálculo. La reinstalación de la aplicación conserva el saldo y la activación.
 
 Si Windows solicita permisos para iniciar el contador, abre **Apariencia y ajustes → Licencia → Configurar para todos los usuarios**. Se guarda un registro local de uso protegido con DPAPI que se conserva al desinstalar. Si el registro está dañado se bloquean los cambios gratuitos. La protección local tiene límites ante la manipulación del sistema por un administrador. Las licencias con fecha usan el calendario local.
 

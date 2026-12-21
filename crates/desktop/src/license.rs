@@ -155,41 +155,63 @@ fn check(
         tx.query_row("SELECT license,day,used FROM plan WHERE id=1", [], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })?;
-    // The wall clock is relevant only to dated licences, never to free credits.
-    let effective = std::cmp::max(last.as_str(), date);
-    if let Some(raw) = import {
-        let next = verify(raw, hw, effective, key)?;
-        if let Some(active) = saved
-            .as_deref()
-            .and_then(|b| verify(b, hw, effective, key).ok())
-        {
-            if next != "*" && (active == "*" || next < active) {
-                return Err("Ya tienes una licencia con mayor duración.".into());
+    let legacy = if last == date { used } else { 0 };
+    let mut plan = quota::activation(legacy, |shared| {
+        let effective = if valid_date(&shared.last_date) {
+            date.max(shared.last_date.as_str())
+        } else {
+            date
+        };
+        let mut active = verify(&shared.file, hw, effective, key).ok();
+        let mut candidate = None;
+        if let Some(raw) = import {
+            let next = verify(raw, hw, effective, key)?;
+            if active
+                .as_ref()
+                .is_some_and(|current| next != "*" && (current == "*" || next < *current))
+            {
+                return Err("Ya tienes una licencia con mayor duración en este equipo.".into());
             }
-        }
-        tx.execute("UPDATE plan SET license=? WHERE id=1", [raw])?;
-    }
-    let mut plan = Plan {
-        left: LIMIT,
-        ..Default::default()
-    };
-    if let Some(raw) = import.or(saved.as_deref()) {
-        match verify(raw, hw, effective, key) {
-            Ok(label) => {
-                plan.paid = true;
-                plan.detail = if label == "*" {
-                    "Permanente".into()
-                } else {
-                    format!("Hasta el {label} inclusive")
+            candidate = Some((raw, next));
+        } else if let Some(raw) = saved.as_deref() {
+            if let Ok(old) = verify(raw, hw, effective.max(&last), key) {
+                if active
+                    .as_ref()
+                    .is_none_or(|current| current != "*" && (old == "*" || old > *current))
+                {
+                    candidate = Some((raw, old));
                 }
             }
-            Err(e) => plan.detail = e,
         }
-        // Remember expiry observations too. Otherwise rolling back the clock
-        // after the first expired launch would reactivate the saved file.
-        if last.as_str() < date && !raw[..raw.len().saturating_sub(64)].ends_with(b"|*") {
-            tx.execute("UPDATE plan SET day=? WHERE id=1", [date])?;
+        let effective = effective.to_owned();
+        if let Some((raw, end)) = candidate {
+            shared.file = raw.to_vec();
+            active = Some(end);
         }
+        let mut plan = Plan {
+            left: LIMIT,
+            ..Default::default()
+        };
+        if !shared.file.is_empty() {
+            if active.as_deref() != Some("*") {
+                shared.last_date = effective.clone();
+            }
+            match active {
+                Some(end) => {
+                    plan.paid = true;
+                    plan.detail = if end == "*" {
+                        "Permanente · Todos los usuarios de este equipo".into()
+                    } else {
+                        format!("Todos los usuarios · Hasta el {end} inclusive")
+                    };
+                }
+                None => plan.detail = verify(&shared.file, hw, &effective, key).unwrap_err(),
+            }
+        }
+        Ok(plan)
+    })?;
+    if saved.is_some() && plan.paid {
+        tx.execute("UPDATE plan SET license=NULL WHERE id=1", [])?;
     }
     tx.commit()?;
     if !plan.paid {
@@ -328,30 +350,24 @@ impl Panel {
                 if ui.button("Volver a comprobar").clicked(){self.invalidate();}
             }else if !self.plan.paid{
                 ui.add(ProgressBar::new(self.plan.left as f32/LIMIT as f32).fill(palette().accent).desired_height(5.));
-                let label=if self.plan.left==LIMIT{"El plazo empieza con el primer cambio.".into()}else{format!("Renovación en {} h {:02} min de funcionamiento.",self.plan.minutes/60,self.plan.minutes%60)};
+                let label=if self.plan.left==LIMIT{"El plazo empieza con el primer cambio.".into()}else{format!("Renovación en {} h {:02} min.",self.plan.minutes/60,self.plan.minutes%60)};
                 muted(ui,format!("{} cambios disponibles para todo el equipo. {label}",self.plan.left));
-                muted(ui,"50 cambios cada 24 h con el equipo encendido o suspendido. Buscar, previsualizar y recuperar son gratis.");
+                muted(ui,"Las 24 horas incluyen el tiempo con el equipo apagado. Buscar, previsualizar y recuperar son gratis.");
             }
             if hw.is_empty(){ui.label("No se pudo identificar el equipo.");return}
-            muted(ui,"Envía este código al vendedor y abre aquí el archivo .gmlic que recibas.");
+            muted(ui,"Envía el código al vendedor. Abre el archivo .gmlic una sola vez para activar todas las cuentas de este equipo.");
             ui.horizontal_wrapped(|ui|{
                 ui.monospace(hw);
                 if ui.button("Copiar código").clicked(){ui.ctx().copy_text(hw.into());self.notice="Código copiado.".into()}
                 if primary(ui,if self.plan.paid{"Renovar licencia"}else{"Activar licencia"})&&!smoke{
                     if let Some(path)=rfd::FileDialog::new().add_filter("Licencia GestorMedia",&["gmlic"]).pick_file(){
                         match read_plan(Some(&path)){
-                            Ok(plan)=>{self.plan=plan;self.notice="Licencia activada en este equipo.".into()},
+                            Ok(plan)=>{self.plan=plan;self.notice="Licencia activada para todos los usuarios de Windows.".into()},
                             Err(e)=>self.notice=e.to_string()
                         }
                     }
                 }
             });
-            if cfg!(feature="trial") && self.plan.paid && !smoke && ui.button("Volver al plan gratis de prueba").on_hover_text("Conserva tu archivo para volver a activarlo. El cupo diario no se reinicia.").clicked(){
-                match open().and_then(|db|{db.execute("UPDATE plan SET license=NULL WHERE id=1",[])?;Ok(())}){
-                    Ok(())=>{self.notice="Licencia retirada de la prueba. Puedes importar el archivo de nuevo.".into();self.invalidate();},
-                    Err(e)=>self.notice=e.to_string()
-                }
-            }
             if !self.notice.is_empty(){ui.label(&self.notice);}
         });
     }
@@ -403,6 +419,8 @@ mod tests {
         assert!(verify(&dated, HW, "2026-12-19", &pk).is_err());
         assert!(verify(&license("2027-02-29"), HW, DAY, &pk).is_err());
         assert!(check(&mut db, DAY, 5000, HW, &pk, Some(&dated))?.paid);
+        assert!(check(&mut open()?, DAY, 9000, HW, &pk, None)?.paid);
+        assert!(!check(&mut open()?, DAY, 0, "0000-0000-0000-0000", &pk, None)?.paid);
         let mut altered = dated.clone();
         altered[10] ^= 1;
         assert!(check(&mut db, DAY, 0, HW, &pk, Some(&altered)).is_err());
@@ -421,6 +439,24 @@ mod tests {
             Some(&license("2027-01-01"))
         )
         .is_err());
+        Ok(())
+    }
+    #[test]
+    fn migrate_previous_profile_and_renew_across_accounts() -> store::Result<()> {
+        let private = SigningKey::from_bytes(&[8; 32]);
+        let pk = private.verifying_key().to_bytes();
+        let signed = |end: &str| {
+            let mut data = payload(HW, DAY, end).into_bytes();
+            data.extend_from_slice(&private.sign(&data).to_bytes());
+            data
+        };
+        let mut a = open()?;
+        a.execute("UPDATE plan SET license=?", [signed("2027-01-01")])?;
+        assert!(check(&mut a, DAY, 500, HW, &pk, None)?.paid);
+        let mut b = open()?;
+        assert!(check(&mut b, DAY, 1000, HW, &pk, None)?.paid);
+        assert!(check(&mut b, DAY, 0, HW, &pk, Some(&signed("*")))?.paid);
+        assert!(check(&mut a, "2035-01-01", 500, HW, &pk, None)?.paid);
         Ok(())
     }
     #[test]

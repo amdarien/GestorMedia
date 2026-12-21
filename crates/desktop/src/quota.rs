@@ -1,5 +1,5 @@
 // The free budget belongs to Windows, not to the current profile or install.
-// No system date, executable path, user name or media path participates in it.
+// Use monotonic time within a boot and UTC elapsed time between boots.
 use crate::store::Result;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -27,6 +27,10 @@ struct State {
     used: usize,
     elapsed: u64,
     tick: u64,
+    #[serde(default)]
+    utc: u64,
+    #[serde(default)]
+    boot: [u8; 16],
 }
 #[derive(Default)]
 pub struct Balance {
@@ -39,14 +43,26 @@ enum Action {
     Return(u64, usize),
 }
 impl State {
+    #[cfg(test)]
     fn apply(&mut self, now: u64, action: Action) -> Result<Balance> {
+        self.advance(now, 0, [0; 16], action)
+    }
+    fn advance(&mut self, now: u64, utc: u64, boot: [u8; 16], action: Action) -> Result<Balance> {
         if self.used > LIMIT || self.elapsed >= PERIOD {
             return Err(INVALID.into());
         }
         if self.used > 0 {
-            // After a reboot, only credit uptime we can prove. A later first
-            // observation may undercount time but cannot create extra credit.
-            let delta = now.checked_sub(self.tick).unwrap_or(now);
+            let uptime = now.checked_sub(self.tick).unwrap_or(now);
+            let reboot = if self.boot == [0; 16] || boot == [0; 16] {
+                now < self.tick
+            } else {
+                self.boot != boot
+            };
+            let delta = if reboot && self.utc != 0 {
+                utc.saturating_sub(self.utc).max(uptime)
+            } else {
+                uptime
+            };
             self.elapsed = self.elapsed.saturating_add(delta);
             if self.elapsed >= PERIOD {
                 self.generation = self.generation.checked_add(1).ok_or(INVALID)?;
@@ -54,6 +70,7 @@ impl State {
                 self.elapsed = 0;
             }
         }
+        let starting = self.used == 0;
         match action {
             Action::Spend(n) => {
                 if n > LIMIT - self.used {
@@ -66,6 +83,13 @@ impl State {
             }
             _ => {}
         }
+        if starting || self.used == 0 || self.utc == 0 || self.boot != boot || now < self.tick {
+            self.utc = utc;
+        } else {
+            // A calendar correction while running must not move the anchor.
+            self.utc = self.utc.saturating_add(now - self.tick);
+        }
+        self.boot = boot;
         if self.used == 0 {
             self.elapsed = 0;
             self.tick = 0
@@ -78,6 +102,24 @@ impl State {
             minutes: (PERIOD - self.elapsed).div_ceil(60000),
         })
     }
+}
+// SystemBootEnvironmentInformation returns the boot GUID as its first field.
+// If unavailable, detect restarts by the interrupt clock moving backwards.
+fn boot_id() -> [u8; 16] {
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQuerySystemInformation(kind: u32, buffer: *mut u8, len: u32, written: *mut u32)
+            -> i32;
+    }
+    let mut buffer = [0u64; 8];
+    let mut len = 0;
+    let result = unsafe { NtQuerySystemInformation(90, buffer.as_mut_ptr().cast(), 64, &mut len) };
+    let mut id = [0; 16];
+    if result >= 0 && len >= 16 {
+        id[..8].copy_from_slice(&buffer[0].to_ne_bytes());
+        id[8..].copy_from_slice(&buffer[1].to_ne_bytes());
+    }
+    id
 }
 fn tick() -> u64 {
     let mut t = 0;
@@ -277,9 +319,15 @@ impl Key {
     fn update(&self, action: Action) -> Result<Balance> {
         let mut state = self.read()?;
         let before = state.clone();
-        let result = state.apply(tick(), action)?;
+        let utc = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_millis()
+            .try_into()?;
+        let result = state.advance(tick(), utc, boot_id(), action)?;
         if state.used != before.used
             || state.generation != before.generation
+            || state.boot != before.boot
+            || before.utc == 0
             || state.tick < before.tick
             || state.elapsed.saturating_sub(before.elapsed) >= 60000
         {
@@ -365,6 +413,42 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn powered_off_time_and_calendar_jumps() -> Result<()> {
+        let boot = boot_id();
+        assert_ne!(boot, [0; 16]);
+        assert_eq!(boot, boot_id());
+        let mut s = State::default();
+        let t = 1_800_000_000_000;
+        s.advance(500, t - 500, [1; 16], Action::Spend(0))?;
+        s.advance(1000, t, [1; 16], Action::Spend(50))?;
+        assert_eq!(s.utc, t);
+        assert_eq!(
+            s.advance(2000, t + PERIOD * 10, [1; 16], Action::Spend(0))?
+                .left,
+            0
+        );
+        assert_eq!(
+            s.advance(3000, t - 10000, [1; 16], Action::Spend(0))?.left,
+            0
+        );
+        assert_eq!(
+            s.advance(4000, t + PERIOD - 1, [2; 16], Action::Spend(0))?
+                .left,
+            0
+        );
+        assert_eq!(
+            s.advance(4001, t + PERIOD, [2; 16], Action::Spend(0))?.left,
+            50
+        );
+        s.advance(5000, t + PERIOD + 1000, [2; 16], Action::Spend(50))?;
+        assert_eq!(
+            s.advance(500, t + PERIOD * 3, [3; 16], Action::Spend(0))?
+                .left,
+            50
+        );
+        Ok(())
+    }
+    #[test]
     fn damaged_state_is_not_accepted() -> Result<()> {
         let mut blob = seal(b"test", true)?;
         assert_eq!(seal(&blob, false)?, b"test");
@@ -417,6 +501,14 @@ mod tests {
         );
         let again = Key::open(HKEY_LOCAL_MACHINE, path.as_ptr(), true, 0)?;
         assert_eq!(again.update(Action::Spend(0))?.left, 0);
+        again.activation(|a| {
+            a.file = vec![1, 2, 3];
+            Ok(())
+        })?;
+        Key::open(HKEY_LOCAL_MACHINE, path.as_ptr(), false, 0)?.activation(|a| {
+            assert_eq!(a.file, [1, 2, 3]);
+            Ok(())
+        })?;
         assert_eq!(again.update(Action::Return(0, 3))?.left, 3);
         ok(unsafe { RegDeleteValueW(again.0, w!("Budget")) })?;
         drop(again);
@@ -424,5 +516,68 @@ mod tests {
             .read()
             .is_err());
         Ok(())
+    }
+}
+
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Activation {
+    pub file: Vec<u8>,
+    pub last_date: String,
+}
+impl Key {
+    fn activation<T>(&self, change: impl FnOnce(&mut Activation) -> Result<T>) -> Result<T> {
+        let mut bytes = [0u8; 4096];
+        let mut len = bytes.len() as u32;
+        let status = unsafe {
+            RegGetValueW(
+                self.0,
+                null(),
+                w!("Activation"),
+                RRF_RT_REG_BINARY,
+                null_mut(),
+                bytes.as_mut_ptr().cast(),
+                &mut len,
+            )
+        };
+        let mut current: Activation = match status {
+            ERROR_FILE_NOT_FOUND => Activation::default(),
+            ERROR_SUCCESS => seal(&bytes[..len as usize], false)
+                .ok()
+                .and_then(|data| serde_json::from_slice(&data).ok())
+                .unwrap_or_default(),
+            _ => return Err("No se pudo consultar la licencia compartida.".into()),
+        };
+        let original = current.clone();
+        let result = change(&mut current)?;
+        if current != original {
+            let blob = seal(&serde_json::to_vec(&current)?, true)?;
+            ok(unsafe {
+                RegSetValueExW(
+                    self.0,
+                    w!("Activation"),
+                    0,
+                    REG_BINARY,
+                    blob.as_ptr(),
+                    blob.len().try_into()?,
+                )
+            })?;
+        }
+        Ok(result)
+    }
+}
+pub fn activation<T>(
+    legacy: usize,
+    change: impl FnOnce(&mut Activation) -> Result<T>,
+) -> Result<T> {
+    #[cfg(test)]
+    {
+        let _ = legacy;
+        thread_local! {static SHARED:std::cell::RefCell<Activation>=Default::default();}
+        SHARED.with(|s| change(&mut s.borrow_mut()))
+    }
+    #[cfg(not(test))]
+    {
+        let _guard = lock()?;
+        Key::open(HKEY_LOCAL_MACHINE, KEY, true, legacy)?.activation(change)
     }
 }

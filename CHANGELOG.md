@@ -1,5 +1,10 @@
 # Novedades de GestorMedia
 
+## 2.2.5 · Licencia y cupo para todo el equipo
+- Activa una sola vez el archivo .gmlic en Apariencia y ajustes. Todas las cuentas de Windows de este equipo tendrán acceso ilimitado. La biblioteca y las preferencias siguen siendo personales.
+- Los 50 cambios gratuitos se renuevan 24 horas después del primer cambio, aunque cierres la aplicación o apagues el ordenador. Consulta el saldo y el tiempo restante en Licencia.
+- La verificación es local. Durante la misma sesión de Windows se ignoran los cambios manuales de hora. Entre arranques se utiliza el reloj del equipo.
+
 ## 2.2.2 · Cupo compartido por equipo
 - Los usuarios del mismo equipo comparten 50 cambios gratuitos. Reinstalar GestorMedia o cambiar la fecha no renueva el saldo.
 - El primer cambio inicia un periodo de 24 horas de funcionamiento, incluida la suspensión. Consulta el tiempo restante en Apariencia y ajustes.

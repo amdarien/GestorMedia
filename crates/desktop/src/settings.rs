@@ -164,17 +164,7 @@ impl Desktop {
     }
     pub fn settings_ui(&mut self, ui: &mut Ui) {
         if self.news {
-            card().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                for line in include_str!("../../../CHANGELOG.md").lines() {
-                    if let Some(title) = line.strip_prefix("## ") {
-                        ui.add_space(6.);
-                        ui.heading(title);
-                    } else if let Some(item) = line.strip_prefix("- ") {
-                        ui.label(item);
-                    }
-                }
-            });
+            information(ui);
             return;
         }
         ui.spacing_mut().item_spacing.y = 14.;
@@ -378,4 +368,43 @@ impl Desktop {
             }
         });
     }
+}
+
+fn information(ui: &mut Ui) {
+    const REPO: &str = "https://github.com/amdarien/GestorMedia";
+    let link = |ui: &mut Ui, label: &str, url: &str, accent: bool| {
+        let button = theme::animated_button(ui, label, accent).on_hover_text(url);
+        if button.clicked() {
+            ui.ctx().open_url(OpenUrl::new_tab(url));
+        }
+    };
+    ui.spacing_mut().item_spacing.y = 12.;
+    card().show(ui,|ui|{
+        ui.set_width(ui.available_width());
+        ui.horizontal_wrapped(|ui|{
+            ui.heading(RichText::new("GestorMedia").size(22.).strong());
+            ui.colored_label(palette().accent,concat!("Versión ",env!("CARGO_PKG_VERSION")));
+        });
+        ui.label("Organiza tus películas y series, encuentra duplicados y renombra capítulos junto con sus subtítulos. Puedes revisar los cambios antes de aplicarlos.");
+        ui.horizontal_wrapped(|ui|{
+            link(ui,"Últimas notas y cambios","https://github.com/amdarien/GestorMedia/blob/main/CHANGELOG.md",true);
+            link(ui,"Versiones anteriores","https://github.com/amdarien/GestorMedia/releases",false);
+        });
+    });
+    card().show(ui,|ui|{
+        ui.set_width(ui.available_width());
+        ui.heading("FluxAir-Software");
+        ui.label("Creamos GestorMedia para que sea más fácil mantener en orden una colección de vídeos, incluso cuando está repartida entre varios discos.");
+        muted(ui,"También desarrollamos aplicaciones para negocios y comunidades de jugadores.");
+        ui.horizontal_wrapped(|ui|{
+            link(ui,"Conoce FluxAir","https://fluxair.pages.dev/#empresa",false);
+            link(ui,"Ver repositorio",REPO,false);
+        });
+    });
+    card().show(ui,|ui|{
+        ui.set_width(ui.available_width());
+        ui.heading("¿Te resulta útil GestorMedia?");
+        ui.label("Una estrella ayuda a que más personas descubran el proyecto. Abre GitHub y pulsa Star en la parte superior del repositorio.");
+        link(ui,"Dejar una estrella en GitHub",REPO,true);
+    });
 }

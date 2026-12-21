@@ -2,15 +2,38 @@
 RequestExecutionLevel user
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
-!define VERSION "2.2.5"
+!define VERSION "2.2.6"
 SetCompressor /SOLID lzma
-VIProductVersion "2.2.5.0"
+VIProductVersion "2.2.6.0"
 VIAddVersionKey "ProductName" "GestorMedia"
 VIAddVersionKey "FileDescription" "Instalador de GestorMedia"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "GestorMedia"
 Var testing
+!include "Win\COM.nsh"
+Var desktopLink
+; Only remove a shortcut that still points to this installation.
+!macro RemoveOwnLink
+  IfFileExists "$desktopLink" 0 linkDone
+  !insertmacro ComHlpr_CreateInProcInstance ${CLSID_ShellLink} ${IID_IShellLink} r3 ""
+  ${If} $3 P<> 0
+    ${IUnknown::QueryInterface} $3 '("${IID_IPersistFile}",.r4)'
+    ${If} $4 P<> 0
+      ${IPersistFile::Load} $4 '("$desktopLink",0).r5'
+      ${If} $5 = 0
+        ${IShellLink::GetPath} $3 '(.r6,${NSIS_MAX_STRLEN},0,0).r5'
+        ${If} $5 = 0
+        ${AndIf} $6 == "$INSTDIR\GestorMedia.exe"
+          Delete "$desktopLink"
+        ${EndIf}
+      ${EndIf}
+      ${IUnknown::Release} $4 ""
+    ${EndIf}
+    ${IUnknown::Release} $3 ""
+  ${EndIf}
+linkDone:
+!macroend
 !ifndef BUILD
   !error "Indica la carpeta de entrega con /DBUILD"
 !endif
@@ -45,7 +68,7 @@ InstallDir "$LOCALAPPDATA\GestorMedia"
 !define MUI_FINISHPAGE_RUN_TEXT "Abrir GestorMedia"
 !insertmacro MUI_PAGE_FINISH
 !define MUI_WELCOMEPAGE_TITLE "Desinstalar GestorMedia"
-!define MUI_WELCOMEPAGE_TEXT "Se retirarán la aplicación y el acceso directo.$\r$\n$\r$\nTus vídeos, la carpeta Biblioteca y los datos del programa se conservarán. Cierra GestorMedia antes de continuar."
+!define MUI_WELCOMEPAGE_TEXT "Se retirarán la aplicación y sus accesos directos del escritorio y del menú Inicio.$\r$\n$\r$\nTus vídeos, la carpeta Biblioteca y los datos del programa se conservarán. Cierra GestorMedia antes de continuar."
 !insertmacro MUI_UNPAGE_WELCOME
 !define MUI_UNCONFIRMPAGE_TEXT_TOP "Revisa la carpeta antes de continuar. Puedes cancelar para mantener la aplicación instalada."
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -89,6 +112,12 @@ install:
   SetOverwrite on
   File "${BUILD}\GestorMedia.exe"
   WriteUninstaller "$INSTDIR\uninstall.exe"
+  StrCpy $desktopLink "$DESKTOP\GestorMedia.lnk"
+  StrCmp $testing "1" 0 +2
+  StrCpy $desktopLink "$INSTDIR\GestorMedia.lnk"
+  IfFileExists "$desktopLink" keepLink
+  CreateShortcut "$desktopLink" "$INSTDIR\GestorMedia.exe" "" "$INSTDIR\GestorMedia.exe" 0
+keepLink:
   StrCmp $testing "1" done
   WriteRegStr HKCU "${KEY}" "InstallLocation" "$INSTDIR"
   CreateShortcut "$SMPROGRAMS\GestorMedia.lnk" "$INSTDIR\GestorMedia.exe" "" "$INSTDIR\GestorMedia.exe" 0
@@ -105,12 +134,16 @@ Section "Uninstall"
   ${GetOptions} $0 "/TEST" $1
   IfErrors normal
   !insertmacro CheckSandbox
-  Goto files
+  StrCpy $desktopLink "$INSTDIR\GestorMedia.lnk"
+  Goto checkLink
 normal:
   ReadRegStr $0 HKCU "${KEY}" "InstallLocation"
   StrCmp $0 "$INSTDIR" 0 files
   Delete "$SMPROGRAMS\GestorMedia.lnk"
   DeleteRegKey HKCU "${KEY}"
+  StrCpy $desktopLink "$DESKTOP\GestorMedia.lnk"
+checkLink:
+  !insertmacro RemoveOwnLink
 files:
 
   Delete "$INSTDIR\GestorMedia.exe"

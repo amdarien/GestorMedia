@@ -1,4 +1,9 @@
-# Novedades de GestorMedia
+# Notas de versión de GestorMedia
+
+## 2.2.6 · Accesos directos e información
+- Ahora puedes abrir GestorMedia desde el escritorio. Al desinstalar la aplicación se elimina su acceso directo.
+- En Ajustes → Información encontrarás la versión instalada, las últimas notas y los enlaces a FluxAir-Software y a GitHub.
+- En Licencia puedes consultar de un vistazo cuántos cambios te quedan y cuándo se renueva el cupo.
 
 ## 2.2.5 · Licencia y cupo para todo el equipo
 - Activa una sola vez el archivo .gmlic en Apariencia y ajustes. Todas las cuentas de Windows de este equipo tendrán acceso ilimitado. La biblioteca y las preferencias siguen siendo personales.

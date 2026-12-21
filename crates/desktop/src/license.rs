@@ -350,9 +350,9 @@ impl Panel {
                 if ui.button("Volver a comprobar").clicked(){self.invalidate();}
             }else if !self.plan.paid{
                 ui.add(ProgressBar::new(self.plan.left as f32/LIMIT as f32).fill(palette().accent).desired_height(5.));
-                let label=if self.plan.left==LIMIT{"El plazo empieza con el primer cambio.".into()}else{format!("Renovación en {} h {:02} min.",self.plan.minutes/60,self.plan.minutes%60)};
+                let label=if self.plan.left==LIMIT{"Las 24 horas empiezan con el primer cambio.".into()}else{format!("Renovación en {} h {:02} min.",self.plan.minutes/60,self.plan.minutes%60)};
                 muted(ui,format!("{} cambios disponibles para todo el equipo. {label}",self.plan.left));
-                muted(ui,"Las 24 horas incluyen el tiempo con el equipo apagado. Buscar, previsualizar y recuperar son gratis.");
+                muted(ui,"Buscar, previsualizar y deshacer cambios es gratis.");
             }
             if hw.is_empty(){ui.label("No se pudo identificar el equipo.");return}
             muted(ui,"Envía el código al vendedor. Abre el archivo .gmlic una sola vez para activar todas las cuentas de este equipo.");

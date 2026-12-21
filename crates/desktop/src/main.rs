@@ -1294,9 +1294,9 @@ impl eframe::App for Desktop {
                         return;
                     }
                     ui.horizontal(|ui|{
-                   ui.label(RichText::new(if self.tab==2&&self.journal.open{"Historial"}else if self.tab==6&&self.news{"Novedades"}else if self.tab==6&&ui.available_width()>590.{"Apariencia y personalización"}else if self.tab==2{"Renombrar por lotes"}else if self.tab==5{"Traslados entre discos"}else{TABS[self.tab]}).font(FontId::new(if compact{24.}else{28.},theme::heading(ui))));
+                   ui.label(RichText::new(if self.tab==2&&self.journal.open{"Historial"}else if self.tab==6&&self.news{"Información"}else if self.tab==6&&ui.available_width()<470.{"Ajustes"}else if self.tab==6&&ui.available_width()>590.{"Apariencia y personalización"}else if self.tab==2{"Renombrar por lotes"}else if self.tab==5{"Traslados entre discos"}else{TABS[self.tab]}).font(FontId::new(if compact{24.}else{28.},theme::heading(ui))));
                     if self.tab==6{ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
-                        if theme::animated_button(ui,if self.news{"Preferencias"}else{"Novedades"},false).clicked(){self.news=!self.news;}
+                        if theme::animated_button(ui,if self.news{"Preferencias"}else{"Información"},false).clicked(){self.news=!self.news;}
                         if !self.news && theme::animated_button(ui,"Atajos",true).clicked(){self.shell.jump_keys=true;}
                     });}
                     if self.tab==0 && self.browser.current().is_some() {ui.with_layout(Layout::right_to_left(Align::Center),|ui|{if ui.button("Ver unidades").clicked(){self.browser=Default::default();}});}
@@ -1319,7 +1319,7 @@ impl eframe::App for Desktop {
                         self.rename(ui)
                     } else {
                         ScrollArea::vertical()
-                            .id_salt(self.tab)
+                            .id_salt((self.tab,self.news))
                             .show(ui, |ui| match self.tab {
                                 0 => self.disks(ui),
                                 1 => self.library(ui),

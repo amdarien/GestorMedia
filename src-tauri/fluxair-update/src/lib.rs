@@ -52,9 +52,42 @@ pub struct Release {
     hash: String,
 }
 
+pub fn official(v: &str) -> bool {
+    semver::Version::parse(v)
+        .is_ok_and(|v| v.pre.is_empty() && v.build.is_empty() && matches!(v.patch, 0 | 5))
+}
 pub fn available(current: &str) -> Result<Option<Release>> {
+    available_in(current, false)
+}
+pub fn available_in(current: &str, include_beta: bool) -> Result<Option<Release>> {
     let data: serde_json::Value = serde_json::from_slice(&get("versions.json", 512000)?)?;
-    let r = &data["media"]["releases"][0];
+    let r = select(&data["media"], include_beta)?;
+    parse_release(r, current)
+}
+fn select(media: &serde_json::Value, include_beta: bool) -> Result<&serde_json::Value> {
+    let stable = &media["releases"][0];
+    let version = stable["version"]
+        .as_str()
+        .ok_or("Falta la versión oficial")?;
+    if !official(version) {
+        return Err("Canal oficial incorrecto".into());
+    }
+    if include_beta {
+        if let Some(beta) = media.get("beta").filter(|b| !b.is_null()) {
+            let v = beta["version"].as_str().ok_or("Falta la versión beta")?;
+            let b = semver::Version::parse(v)?;
+            if !official(v)
+                && b.pre.is_empty()
+                && b.build.is_empty()
+                && b > semver::Version::parse(version)?
+            {
+                return Ok(beta);
+            }
+        }
+    }
+    Ok(stable)
+}
+fn parse_release(r: &serde_json::Value, current: &str) -> Result<Option<Release>> {
     let field = |k: &str| r[k].as_str().ok_or("Catálogo incompleto");
     let version = field("version")?;
     let next = semver::Version::parse(version)?;
@@ -81,11 +114,21 @@ pub struct Installer {
 }
 impl Installer {
     pub fn launch(&self) -> Result<()> {
+        self.start(false)
+    }
+    pub fn install_on_exit(&self) -> Result<()> {
+        self.start(true)
+    }
+    fn start(&self, automatic: bool) -> Result<()> {
         if format!("{:X}", Sha256::digest(std::fs::read(&self.path)?)) != self.hash {
             return Err("Integridad".into());
         }
-        std::process::Command::new(&self.path)
-            .current_dir(self.path.parent().ok_or("Destino")?)
+        let mut cmd = std::process::Command::new(&self.path);
+        if automatic {
+            cmd.arg("/S")
+                .arg(format!("/UPDATEPID={}", std::process::id()));
+        }
+        cmd.current_dir(self.path.parent().ok_or("Destino")?)
             .spawn()?;
         Ok(())
     }
@@ -227,4 +270,49 @@ mod tests {
         assert!(!valid("cliente", field("version")));
         assert!(!valid("media", "99.0.0"));
     }
+}
+#[test]
+fn channel_selection() {
+    use serde_json::json;
+    for (stable, beta, want) in [
+        ("2.2.5", "2.2.6", "2.2.6"),
+        ("2.2.5", "2.2.7", "2.2.7"),
+        ("2.3.0", "2.2.9", "2.3.0"),
+        ("2.3.0", "2.3.1", "2.3.1"),
+        ("2.3.5", "2.3.4", "2.3.5"),
+    ] {
+        let m = json!({"releases":[{"version":stable}],"beta":{"version":beta}});
+        assert_eq!(select(&m, false).unwrap()["version"], stable);
+        assert_eq!(select(&m, true).unwrap()["version"], want);
+    }
+    let m = json!({"releases":[{"version":"2.3.0"}]});
+    assert_eq!(select(&m, true).unwrap()["version"], "2.3.0");
+    assert!(select(&json!({"releases":[{"version":"2.2.7"}]}), false).is_err());
+}
+#[test]
+#[ignore = "Consulta los dos canales publicados y ejecuta el instalador solo en el entorno de prueba"]
+fn live_channels() {
+    let root = std::path::PathBuf::from(std::env::var_os("GM_UPDATE_SANDBOX").unwrap())
+        .canonicalize()
+        .unwrap();
+    assert!(root.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+    for (channel, current, expected) in [(false, "2.2.0", "2.2.5"), (true, "2.2.6", "2.2.7")] {
+        let r = available_in(current, channel).unwrap().unwrap();
+        assert_eq!(r.version, expected);
+        let dir = root.join(expected);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join(".gm-test-sandbox"), "test").unwrap();
+        let i = r.download(|_, _| true).unwrap();
+        let status = std::process::Command::new(&i.path)
+            .args(["/S", "/TEST"])
+            .arg(format!(
+                "/D={}",
+                dir.display().to_string().trim_start_matches(r"\\?\")
+            ))
+            .status()
+            .unwrap();
+        i.discard();
+        assert!(status.success() && dir.join("GestorMedia.exe").is_file());
+    }
+    assert!(available_in("2.2.6", false).unwrap().is_none());
 }

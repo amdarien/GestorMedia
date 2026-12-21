@@ -376,7 +376,7 @@ impl Desktop {
                         self.status = message;
                     }
                     if self.prefs.updates && !cfg!(feature = "trial") {
-                        self.updater.check()
+                        self.updater.check(self.prefs.beta_updates, true)
                     }
                 }
                 Event::Lookup(info) => {
@@ -989,6 +989,11 @@ impl Desktop {
     }
 }
 impl eframe::App for Desktop {
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        if !self.smoke && !self.mutating && self.prefs.updates {
+            self.updater.finish();
+        }
+    }
     fn clear_color(&self, _: &Visuals) -> [f32; 4] {
         [0.; 4]
     }
@@ -1214,6 +1219,7 @@ impl eframe::App for Desktop {
                             self.cancel.store(true, Ordering::Relaxed)
                         }
                     } else {
+                        self.updater.indicator(ui);
                         let (r, _) = ui.allocate_exact_size(vec2(9., 16.), Sense::hover());
                         ui.painter().circle_filled(
                             r.center(),

@@ -42,8 +42,13 @@ if((Get-FileHash "$source/src-tauri/fluxair-update/src/public.bin").Hash -ne (Ge
     throw 'La clave pública de la aplicación y la de la web difieren.'
 }
 $catalogPath="$web/public/versions.json"
-$latest=(Get-Content -Raw -LiteralPath $catalogPath | ConvertFrom-Json).media.releases[0]
-if([version]$latest.version -gt [version]$version){throw 'Ya hay una versión posterior.'}
+$beta=([version]$version).Build -notin @(0,5)
+function Get-MediaChannel($catalog){
+    if($beta){return $catalog.media.beta}
+    return $catalog.media.releases[0]
+}
+$latest=Get-MediaChannel (Get-Content -Raw -LiteralPath $catalogPath | ConvertFrom-Json)
+if($latest -and [version]$latest.version -gt [version]$version){throw 'Ya hay una versión posterior.'}
 if($latest.version -eq $version -and ($latest.sha256 -ne $hash -or $latest.url -ne $name)){
     throw 'Esa versión ya tiene otro instalador. Incrementa la versión.'
 }
@@ -55,8 +60,11 @@ try{
     if($latest.version -ne $version){
         & ./tools/release.ps1 media $version $exe.FullName
         node tools/check.cjs
-        git add -- public/versions.json "public/$name"
-        git commit --only -m "Publica GestorMedia $version para Windows x64" -- public/versions.json "public/$name"
+        $files=@("public/versions.json","public/$name")
+        $files+=@(git diff --name-only --diff-filter=D -- public | Where-Object {$_ -match "^public/GestorMedia(?:-\d+\.\d+\.\d+-Instalador|_\d+\.\d+\.\d+_x64-setup)\.exe$"})
+        git add -- $files
+        git diff --cached --stat
+        git commit --only -m "Publica GestorMedia $version para Windows x64" -- $files
         git push origin HEAD:refs/heads/main
     }else{node tools/check.cjs}
 }finally{Pop-Location}
@@ -67,9 +75,9 @@ $temp=New-TemporaryFile
 try{
     for($i=0;$i -lt 30;$i++){
         try{
-            $remote=(Invoke-RestMethod "$site/versions.json" -TimeoutSec 15).media.releases[0]
+            $remote=Get-MediaChannel (Invoke-RestMethod "$site/versions.json" -TimeoutSec 15)
             if($remote.version -eq $version){
-                $signed=(Get-Content -Raw -LiteralPath $catalogPath|ConvertFrom-Json).media.releases[0]
+                $signed=Get-MediaChannel (Get-Content -Raw -LiteralPath $catalogPath|ConvertFrom-Json)
                 if($remote.url -cne $name -or $remote.sha256 -cne $hash -or $remote.signature -cne $signed.signature -or $remote.platform -ne 'Windows x64'){
                     throw 'La ficha publicada no coincide con la versión firmada.'
                 }

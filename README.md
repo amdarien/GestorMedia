@@ -4,6 +4,12 @@ Aplicación de escritorio para Windows que organiza películas, series y novelas
 
 Consulta las [novedades](CHANGELOG.md) o [las versiones anteriores](https://github.com/amdarien/GestorMedia/releases).
 
+## Actualizaciones
+
+A partir de la 2.2.7, GestorMedia comprueba las novedades al abrir, descarga el instalador en segundo plano y verifica su firma y contenido. Cuando esté listo, se instalará al cerrar la aplicación. Puedes ver el progreso en la barra inferior o posponer la instalación.
+
+En **Ajustes → Actualizaciones**, activa **Incluir versiones beta** para recibir también las versiones intermedias. Las versiones terminadas en .0 y .5 son oficiales. Al desactivar las betas conservarás tu versión hasta que llegue una oficial más reciente. Las versiones anteriores a la 2.2.7 necesitan instalar manualmente la primera beta o esperar a la próxima oficial.
+
 ## Licencia por equipo
 
 En **Apariencia y ajustes → Licencia**, copia el código del equipo. El vendedor entrega un archivo firmado `.gmlic` permanente o válido hasta el final del día indicado. Abre el archivo con **Activar licencia**. La verificación se realiza localmente. El código se deriva del UUID del firmware o, si falta, del identificador de Windows. Si cambia el identificador, solicita una nueva emisión.

@@ -1,5 +1,9 @@
 # Notas de versión de GestorMedia
 
+## 2.2.7 · Actualizaciones oficiales y beta
+- GestorMedia descarga las actualizaciones en segundo plano y las instala cuando cierras la aplicación. Puedes consultar el progreso, cancelar la descarga o posponer la instalación.
+- En Ajustes puedes activar «Incluir versiones beta» para probar las mejoras antes de la próxima versión oficial. Si prefieres esperar, deja esa opción desactivada.
+
 ## 2.2.6 · Accesos directos e información
 - Ahora puedes abrir GestorMedia desde el escritorio. Al desinstalar la aplicación se elimina su acceso directo.
 - En Ajustes → Información encontrarás la versión instalada, las últimas notas y los enlaces a FluxAir-Software y a GitHub.

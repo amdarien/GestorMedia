@@ -2,9 +2,9 @@
 RequestExecutionLevel user
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
-!define VERSION "2.2.6"
+!define VERSION "2.2.7"
 SetCompressor /SOLID lzma
-VIProductVersion "2.2.6.0"
+VIProductVersion "2.2.7.0"
 VIAddVersionKey "ProductName" "GestorMedia"
 VIAddVersionKey "FileDescription" "Instalador de GestorMedia"
 VIAddVersionKey "ProductVersion" "${VERSION}"
@@ -95,6 +95,20 @@ Function .onInit
   StrCpy $testing "1"
   Return
 normal:
+  ClearErrors
+  ${GetOptions} $0 "/UPDATEPID=" $1
+  IfErrors regular
+  ReadRegStr $2 HKCU "${KEY}" "InstallLocation"
+  IfFileExists "$2\GestorMedia.exe" 0 stopUpdate
+  System::Call 'kernel32::OpenProcess(i 0x100000,i 0,i r1)p.r3'
+  StrCmp $3 0 regular
+  System::Call 'kernel32::WaitForSingleObject(p r3,i 60000)i.r4'
+  System::Call 'kernel32::CloseHandle(p r3)'
+  StrCmp $4 0 regular
+stopUpdate:
+  SetErrorLevel 1
+  Quit
+regular:
   ReadRegStr $0 HKCU "${KEY}" "InstallLocation"
   StrCmp $0 "" done
   StrCpy $2 $0 1

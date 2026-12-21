@@ -169,19 +169,24 @@ impl Desktop {
         }
         ui.spacing_mut().item_spacing.y = 14.;
         self.license.show(ui, self.smoke);
-        self.appearance_panel(ui);
+
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             if cfg!(feature = "trial") {
                 ui.label("Versión de prueba independiente. Actualizaciones desactivadas.");
                 return;
             }
-            self.updater.panel(ui);
-            let mut next = self.prefs.clone();
-            if theme::switch(ui, &mut next.updates, "Comprobar al abrir GestorMedia").changed() {
-                self.persist(next)
+            let mut next=self.prefs.clone();
+            self.updater.panel(ui,next.beta_updates,next.updates);
+            let changed=theme::switch(ui,&mut next.updates,"Descargar al abrir e instalar al cerrar").changed();
+            let channel=theme::switch(ui,&mut next.beta_updates,"Incluir versiones beta").changed();
+            muted(ui,"Las betas permiten probar funciones antes de la próxima versión oficial. También recibirás las versiones oficiales.");
+            if changed || channel {
+                self.persist(next);
+                self.updater.configure(self.prefs.beta_updates,self.prefs.updates && !self.smoke);
             }
         });
+        self.appearance_panel(ui);
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.heading("Biblioteca y renombrado");

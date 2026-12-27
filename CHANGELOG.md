@@ -1,5 +1,10 @@
 # Notas de versión de GestorMedia
 
+## 2.2.8 · Controles y navegación con teclado
+- Los botones responden al pasar el cursor y al pulsarlos sin desplazar el resto de la interfaz.
+- Al navegar con Tab, el contorno indica de inmediato qué botón, interruptor o ficha de la biblioteca tiene el foco.
+- Los interruptores cambian de color con suavidad. Si desactivas las animaciones, los cambios son instantáneos.
+
 ## 2.2.7 · Actualizaciones oficiales y beta
 - GestorMedia descarga las actualizaciones en segundo plano y las instala cuando cierras la aplicación. Puedes consultar el progreso, cancelar la descarga o posponer la instalación.
 - En Ajustes puedes activar «Incluir versiones beta» para probar las mejoras antes de la próxima versión oficial. Si prefieres esperar, deja esa opción desactivada.

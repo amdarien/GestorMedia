@@ -30,9 +30,11 @@ pub fn work_row(ui: &mut Ui, w: &model::Work, meta: Option<&store::Meta>) -> boo
     let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 56.), Sense::click());
     if ui.is_rect_visible(r) {
         let p = ui.painter_at(r);
-        if res.hovered() || res.has_focus() {
-            p.rect_filled(r, 8., palette().line);
+        let hover = hover_amount(ui, &res);
+        if hover > 0. {
+            p.rect_filled(r, 8., palette().line.gamma_multiply(hover));
         }
+        focus_ring(ui, &res, r, 8.);
         let c = r.left_center() + vec2(20., 0.);
         let tint = if w.series {
             Color32::from_rgb(240, 182, 117)
@@ -378,6 +380,64 @@ pub fn magnetic(ui: &Ui, res: &Response, motion: bool) -> Vec2 {
 fn tween(ui: &Ui, id: Id, on: bool) -> f32 {
     transition(ui.ctx(), id, on, ui.style().animation_time > 0.)
 }
+// The focus indicator must follow Tab immediately, even during a hover fade.
+fn focus_ring(ui: &Ui, res: &Response, rect: Rect, radius: f32) {
+    if res.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            radius,
+            Stroke::new(2., palette().accent),
+            StrokeKind::Inside,
+        );
+    }
+}
+
+fn feedback(ui: &Ui, id: Id, on: bool, enter: f32, leave: f32) -> f32 {
+    if ui.style().animation_time <= 0. {
+        return if on { 1. } else { 0. };
+    }
+    ui.ctx()
+        .animate_bool_with_time_and_easing(id, on, if on { enter } else { leave }, |t| {
+            1. - (1. - t).powi(3)
+        })
+}
+
+fn hover_amount(ui: &Ui, res: &Response) -> f32 {
+    feedback(
+        ui,
+        res.id.with("hover"),
+        res.hovered() && !ui.input(|i| i.any_touches()),
+        0.12,
+        0.20,
+    )
+}
+
+fn press_amount(ui: &Ui, res: &Response) -> f32 {
+    feedback(
+        ui,
+        res.id.with("down"),
+        res.is_pointer_button_down_on(),
+        0.08,
+        0.15,
+    )
+}
+
+pub fn primary_feedback(ui: &Ui, res: &Response) {
+    let hover = hover_amount(ui, res);
+    let down = press_amount(ui, res);
+    let pen = ui.painter();
+    pen.rect_filled(res.rect, 8., Color32::WHITE.gamma_multiply(0.09 * hover));
+    pen.rect_filled(res.rect, 8., Color32::BLACK.gamma_multiply(0.14 * down));
+    if res.has_focus() {
+        pen.rect_stroke(
+            res.rect.shrink(2.),
+            6.,
+            Stroke::new(2., palette().on),
+            StrokeKind::Inside,
+        );
+    }
+}
+
 pub fn animated_button(ui: &mut Ui, name: &str, active: bool) -> Response {
     let p = palette();
     let font = FontId::new(
@@ -392,10 +452,10 @@ pub fn animated_button(ui: &mut Ui, name: &str, active: bool) -> Response {
         ui.painter()
             .layout_no_wrap(name.into(), font, if active { p.accent } else { p.text });
     let (rect, res) = ui.allocate_exact_size(vec2(galley.size().x + 22., 32.), Sense::click());
-    let t = tween(ui, res.id.with("hover"), res.hovered() || res.has_focus());
-    let down = tween(ui, res.id.with("down"), res.is_pointer_button_down_on());
+    let t = hover_amount(ui, &res);
+    let down = press_amount(ui, &res);
     let r = if ui.style().animation_time > 0. {
-        rect.translate(vec2(0., down * 2. - t))
+        rect.shrink(down).translate(vec2(0., down))
     } else {
         rect
     };
@@ -408,6 +468,7 @@ pub fn animated_button(ui: &mut Ui, name: &str, active: bool) -> Response {
         Stroke::new(1_f32, p.accent.gamma_multiply(t)),
         StrokeKind::Inside,
     );
+    focus_ring(ui, &res, r, 9.);
     pen.galley(r.center() - galley.size() / 2., galley, p.text);
     res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), name));
     res.on_hover_cursor(CursorIcon::PointingHand)
@@ -429,7 +490,7 @@ pub fn switch(ui: &mut Ui, value: &mut bool, name: &str) -> Response {
     }
     res.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, ui.is_enabled(), *value, name));
     let t = tween(ui, res.id.with("switch"), *value);
-    let hover = tween(ui, res.id.with("hover"), res.hovered() || res.has_focus());
+    let hover = hover_amount(ui, &res);
     let track = Rect::from_center_size(rect.right_center() - vec2(22., 0.), vec2(42., 22.));
     let pen = ui.painter();
     pen.galley(
@@ -445,10 +506,11 @@ pub fn switch(ui: &mut Ui, value: &mut bool, name: &str) -> Response {
         Stroke::new(1_f32, p.accent.gamma_multiply(hover)),
         StrokeKind::Outside,
     );
+    focus_ring(ui, &res, track.expand(3.), 14.);
     pen.circle_filled(
         track.left_center() + vec2(11. + 20. * t, 0.),
         8.,
-        if t > 0.5 { p.on } else { p.text },
+        p.text.lerp_to_gamma(p.on, t),
     );
     res.on_hover_cursor(CursorIcon::PointingHand)
 }

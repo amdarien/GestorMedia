@@ -52,12 +52,13 @@ fn muted(ui: &mut Ui, s: impl Into<String>) {
     ui.label(RichText::new(s).color(palette().dim).size(13.));
 }
 fn primary(ui: &mut Ui, s: &str) -> bool {
-    ui.add(
+    let response = ui.add(
         Button::new(RichText::new(s).color(palette().on))
             .wrap_mode(TextWrapMode::Extend)
             .fill(palette().accent),
-    )
-    .clicked()
+    );
+    theme::primary_feedback(ui, &response);
+    response.clicked()
 }
 fn bytes(n: u64) -> String {
     if n >= 1 << 30 {

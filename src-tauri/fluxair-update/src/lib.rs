@@ -296,7 +296,7 @@ fn live_channels() {
         .canonicalize()
         .unwrap();
     assert!(root.starts_with(std::env::temp_dir().canonicalize().unwrap()));
-    for (channel, current, expected) in [(false, "2.2.0", "2.2.5"), (true, "2.2.6", "2.2.7")] {
+    for (channel, current, expected) in [(false, "2.2.0", "2.2.5"), (true, "2.2.7", "2.2.8")] {
         let r = available_in(current, channel).unwrap().unwrap();
         assert_eq!(r.version, expected);
         let dir = root.join(expected);

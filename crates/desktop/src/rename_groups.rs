@@ -135,22 +135,21 @@ impl Groups {
             if std::mem::take(&mut self.focus) {
                 search.request_focus();
             }
-            let q = self.query.trim().to_lowercase();
+            let q = store::fold(self.query.trim());
             let mut options = Vec::new();
-            if self.chosen.is_some() {
+            if let Some(chosen) = &self.chosen {
+                let parent = std::path::Path::new(&scan.directory).join(chosen);
                 for (i, f) in scan.files.iter().enumerate() {
-                    let parent =
-                        std::path::Path::new(&scan.directory).join(self.chosen.as_ref().unwrap());
                     if parent.parent() == Some(std::path::Path::new(&f.parent_dir))
                         && selected[i]
-                        && (q.is_empty() || f.file_name.to_lowercase().contains(&q))
+                        && (q.is_empty() || store::fold(&f.file_name).contains(&q))
                     {
                         options.push((f.file_name.as_str(), Some(&f.full_path)));
                     }
                 }
             } else {
                 for f in &batch.unmatched {
-                    if q.is_empty() || f.to_lowercase().contains(&q) {
+                    if q.is_empty() || store::fold(f).contains(&q) {
                         options.push((f.as_str(), None));
                     }
                 }

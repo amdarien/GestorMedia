@@ -804,3 +804,127 @@ fn free_limit_keeps_preview_and_all_51_files() {
     assert_eq!(result.renamed_count, 50);
     assert_eq!(db.undo(&result.batch.batch_id).unwrap(), 50);
 }
+
+#[test]
+fn subtitles_left_out_are_counted() {
+    let s = Sample::new();
+    for name in [
+        "Biblia 1x01.mp4",
+        "Biblia 1x01.es.srt",
+        "Biblia 1x01.ASS",
+        "Biblia 1x02.mp4",
+        "Biblia 1x02.txt",
+        "Otra 1x01.srt",
+    ] {
+        s.add(name);
+    }
+    let mut req = s.req();
+    assert_eq!(model::loose_subtitles(&build_preview(&req)), 2);
+    // A video outside the batch keeps its name, so its subtitles are fine.
+    req.items[0].enabled = false;
+    assert_eq!(model::loose_subtitles(&build_preview(&req)), 0);
+}
+
+#[test]
+fn stopped_transfer_only_resets_the_view_if_something_moved() {
+    let s = Sample::new();
+    s.add("Biblia 1x01.mp4");
+    let scan = scan_directory(&ScanOptions {
+        directory: s.dir.display().to_string(),
+        recursive: false,
+        extensions: default_video_extensions(),
+    })
+    .unwrap();
+    let file = scan.files[0].clone();
+    let mut app = Desktop {
+        tab: 5,
+        scan: Some(scan),
+        ..Default::default()
+    };
+    let ctx = Context::default();
+    for moved in [0, 1] {
+        let library = (moved == 1)
+            .then(|| store::Update::Delta(Default::default(), vec![file.clone()]));
+        app.start(tools::TRANSFER, move |_, _| {
+            Ok(Event::Tool(tools::Output::Moved(
+                moved,
+                "Traslado en pausa.".into(),
+                library,
+                vec![],
+            )))
+        });
+        while app.rx.is_some() {
+            app.poll(&ctx);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(app.status, "Traslado en pausa.");
+        assert_eq!(app.scan.is_some(), moved == 0);
+        assert_eq!(app.library_data.works.len(), moved);
+    }
+}
+
+#[test]
+fn unread_preferences_are_not_replaced() {
+    let mut app = Desktop::default();
+    let mut next = app.prefs.clone();
+    next.prefer_list = true;
+    app.persist(next);
+    assert!(app.prefs.prefer_list);
+    assert!(app.status.contains("No se pudieron leer"));
+}
+
+#[test]
+fn sizes_and_plurals() {
+    assert_eq!(bytes(0), "0 B");
+    assert_eq!(bytes(1536), "1.5 KB");
+    assert_eq!(bytes(5 << 20), "5.0 MB");
+    assert_eq!(bytes(1 << 30), "1.0 GB");
+    assert_eq!(bytes(2 << 40), "2.00 TB");
+    assert_eq!(count(1, "archivo"), "1 archivo");
+    assert_eq!(count(0, "archivo"), "0 archivos");
+}
+
+#[test]
+fn new_controls_show_focus_and_work_with_the_keyboard() {
+    let ctx = Context::default();
+    let (mut on, mut closed) = (false, 0);
+    let mut frame = |key: Option<Key>| {
+        let events = key
+            .into_iter()
+            .flat_map(|key| [true, false].map(|pressed| (key, pressed)))
+            .map(|(key, pressed)| eframe::egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            })
+            .collect();
+        let out = ctx.run(
+            RawInput {
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    theme::check(ui, &mut on, "Incluir");
+                    closed += usize::from(theme::dismiss(ui, "Cerrar carpeta").clicked());
+                });
+            },
+        );
+        let ring = out.shapes.iter().any(|s| match &s.shape {
+            Shape::Rect(r) => r.stroke.width >= 2.,
+            _ => false,
+        });
+        (ring, on, closed)
+    };
+    assert_eq!(frame(None), (false, false, 0));
+    frame(Some(Key::Tab));
+    assert!(frame(None).0, "checkbox focus");
+    frame(Some(Key::Space));
+    assert!(frame(None).1);
+    frame(Some(Key::Tab));
+    assert!(frame(None).0, "close focus");
+    frame(Some(Key::Enter));
+    assert_eq!(frame(None).2, 1);
+}

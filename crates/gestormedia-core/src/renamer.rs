@@ -462,22 +462,40 @@ fn execute_two_phase_rename(operations: &[RenameOperation]) -> Result<(), Rename
     Ok(())
 }
 
+/// NUL terminated path for direct Win32 calls. They reject paths of more than 260
+/// characters without this prefix, which the standard library adds to its own calls.
+#[cfg(windows)]
+pub(crate) fn wide(path: &Path) -> std::io::Result<Vec<u16>> {
+    use std::{
+        os::windows::ffi::OsStrExt,
+        path::{Component, Prefix},
+    };
+    let full = std::path::absolute(path)?;
+    let (prefix, skip) = match full.components().next() {
+        // Folders have a lower limit of 248.
+        Some(Component::Prefix(p)) if full.as_os_str().len() >= 248 => match p.kind() {
+            Prefix::Disk(_) => (r"\\?\", 0),
+            Prefix::UNC(..) => (r"\\?\UNC\", 2),
+            _ => ("", 0),
+        },
+        _ => ("", 0),
+    };
+    Ok(prefix
+        .encode_utf16()
+        .chain(full.as_os_str().encode_wide().skip(skip))
+        .chain(Some(0))
+        .collect())
+}
+
 #[cfg(windows)]
 pub(crate) fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
     crate::shelf::outside(from)?;
     crate::shelf::outside(to)?;
-    use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
     extern "system" {
         fn MoveFileW(src: *const u16, dst: *const u16) -> i32;
     }
-    let wide = |p: &Path| {
-        p.as_os_str()
-            .encode_wide()
-            .chain(Some(0))
-            .collect::<Vec<_>>()
-    };
-    let (src, dst) = (wide(from), wide(to));
+    let (src, dst) = (wide(from)?, wide(to)?);
     // Both UTF-16 buffers remain valid and NUL terminated during the call.
     if unsafe { MoveFileW(src.as_ptr(), dst.as_ptr()) } == 0 {
         return Err(std::io::Error::last_os_error());
@@ -530,6 +548,22 @@ pub(crate) fn decorate_name(name: &str, prefix: &str, suffix: &str) -> String {
     format!("{prefix}{stem}{suffix}{ext}")
 }
 
+fn device_stem(name: &str) -> String {
+    name.split('.')
+        .next()
+        .map(str::trim_end)
+        .unwrap_or("")
+        .to_uppercase()
+}
+/// Device names that Windows does not accept for files, with or without an extension.
+pub(crate) fn reserved(name: &str) -> bool {
+    [
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ]
+    .contains(&device_stem(name).as_str())
+}
+
 pub(crate) fn validate_filename(name: &str) -> Option<String> {
     if name.encode_utf16().count() > 255 || name.chars().any(char::is_control) {
         return Some("Nombre demasiado largo o con caracteres de control".into());
@@ -547,17 +581,8 @@ pub(crate) fn validate_filename(name: &str) -> Option<String> {
             bad
         ));
     }
-    let stem_upper = name
-        .split('.')
-        .next()
-        .map(str::trim_end)
-        .unwrap_or("")
-        .to_uppercase();
-    let reserved = [
-        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-    ];
-    if reserved.contains(&stem_upper.as_str()) {
+    let stem_upper = device_stem(name);
+    if reserved(name) {
         return Some(format!(
             "'{}' es un nombre reservado por Windows.",
             stem_upper
@@ -578,6 +603,28 @@ fn normalize_path_key(path: &str) -> String {
 mod tests {
     use super::*;
     use std::env;
+    #[cfg(windows)]
+    #[test]
+    fn long_paths_get_the_right_prefix() {
+        let text = |p: &str| {
+            let units = wide(Path::new(p)).unwrap();
+            assert_eq!(units.last(), Some(&0));
+            String::from_utf16(&units[..units.len() - 1]).unwrap()
+        };
+        let long = "a".repeat(250);
+        assert_eq!(text(r"C:\Series\a.mkv"), r"C:\Series\a.mkv");
+        assert_eq!(
+            text(&format!("C:/Series/{long}")),
+            format!(r"\\?\C:\Series\{long}")
+        );
+        assert_eq!(
+            text(&format!(r"\\nas\cine\{long}")),
+            format!(r"\\?\UNC\nas\cine\{long}")
+        );
+        let ready = format!(r"\\?\C:\{long}");
+        assert_eq!(text(&ready), ready);
+        assert!(wide(Path::new("C:\\a\0b")).is_err());
+    }
     #[test]
     fn affixes_preserve_extension() {
         assert!(validate_filename("CON.01.mp4").is_some());

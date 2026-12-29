@@ -61,11 +61,18 @@ fn primary(ui: &mut Ui, s: &str) -> bool {
     response.clicked()
 }
 fn bytes(n: u64) -> String {
-    if n >= 1 << 30 {
-        format!("{:.1} GB", n as f64 / 1073741824.)
-    } else {
-        format!("{:.1} MB", n as f64 / 1048576.)
+    let size = n as f64;
+    match n {
+        0..1024 => format!("{n} B"),
+        1024..1_048_576 => format!("{:.1} KB", size / 1024.),
+        1_048_576..1_073_741_824 => format!("{:.1} MB", size / 1_048_576.),
+        1_073_741_824..1_099_511_627_776 => format!("{:.1} GB", size / 1_073_741_824.),
+        _ => format!("{:.2} TB", size / 1_099_511_627_776.),
     }
+}
+/// "1 archivo" or "3 archivos". For names whose plural only adds an s.
+fn count(n: usize, name: &str) -> String {
+    format!("{n} {name}{}", if n == 1 { "" } else { "s" })
 }
 fn data() -> PathBuf {
     std::env::current_exe()
@@ -103,6 +110,7 @@ enum Event {
         RenamePreviewResult,
         Vec<String>,
         Vec<PathBuf>,
+        usize,
     ),
     Diverted(Option<usize>, String, Option<store::Update>),
     Duplicates(duplicates::Report),
@@ -135,10 +143,14 @@ struct Desktop {
     library_data: store::Collection,
     posters: art::Posters,
     prefs: store::Settings,
+    // Until the saved preferences are read, writing would replace them with the defaults.
+    prefs_ready: bool,
+    unsaved: Option<Instant>,
     edit: store::Meta,
     config: settings::Config,
     license: license::Panel,
     limit_notice: String,
+    limit_reached: bool,
     updater: updates::Updates,
     tools: tools::Tools,
     search: String,
@@ -195,14 +207,23 @@ impl Desktop {
     fn init(&mut self) {
         self.start("Abriendo biblioteca", |_, _| {
             let mut db = store::db(&data()).map_err(|e| e.to_string())?;
-            let notice = store::import_previous(&mut db, &data())
+            let imported = store::import_previous(&mut db, &data())
                 .map_err(|e| format!("No se pudo importar el catálogo anterior. {e}"))
                 .err();
+            let library = store::load(&db).map_err(|e| e.to_string())?;
+            let (prefs, reset) = store::preferences(&db).map_err(|e| e.to_string())?;
+            let damaged = (library.damaged > 0).then(|| {
+                format!(
+                    "{} de la biblioteca no se pudieron leer. Analiza de nuevo tus carpetas.",
+                    count(library.damaged, "registro")
+                )
+            });
+            let notice: Vec<_> = [reset, damaged, imported].into_iter().flatten().collect();
             Ok(Event::Init(
                 inventory::drives(),
-                store::load(&db).map_err(|e| e.to_string())?,
-                store::preferences(&db).map_err(|e| e.to_string())?,
-                notice,
+                library,
+                prefs,
+                (!notice.is_empty()).then(|| notice.join(" ")),
             ))
         })
     }
@@ -308,7 +329,7 @@ impl Desktop {
         });
     }
     fn filter(&mut self) {
-        let q = self.search.trim().to_lowercase();
+        let q = store::fold(self.search.trim());
         self.visible = self
             .library_data
             .works
@@ -342,6 +363,18 @@ impl Desktop {
                 Err(mpsc::TryRecvError::Empty) => break,
                 _ => Event::Error("La tarea se interrumpió. Vuelve a analizar la carpeta.".into()),
             };
+            // A stopped transfer still changes the location of the files it moved.
+            let event = match event {
+                Event::Tool(tools::Output::Moved(n, msg, library, jobs)) => {
+                    self.tools.transferred(&msg, jobs);
+                    if n > 0 {
+                        Event::Changed(n, msg, library)
+                    } else {
+                        Event::Error(msg)
+                    }
+                }
+                event => event,
+            };
             self.rx = None;
             self.license.invalidate();
             self.mutating = false;
@@ -350,7 +383,7 @@ impl Desktop {
                 Event::Progress(..) => unreachable!("progress is handled above"),
                 Event::Browse(f, new) => {
                     self.path = f.root.display().to_string();
-                    self.status = format!("{} elementos   ·   {ms} ms", f.rows.len());
+                    self.status = format!("{}   ·   {ms} ms", count(f.rows.len(), "elemento"));
                     self.browser.opened(f, new)
                 }
                 Event::Drives(v) => {
@@ -368,6 +401,7 @@ impl Desktop {
                     self.drives = drives;
                     self.list_view = prefs.prefer_list;
                     self.prefs = prefs;
+                    self.prefs_ready = true;
                     self.prefs.appearance.merge_shortcuts();
                     self.prefs.motion = self.prefs.appearance.animations_enabled;
                     self.library_data = library;
@@ -381,10 +415,12 @@ impl Desktop {
                     }
                 }
                 Event::Lookup(info) => {
+                    self.posters.retry();
                     self.edit = info;
                     self.status = "Revisa el resultado y pulsa Guardar ficha".into()
                 }
                 Event::Imported(ok, pending, library) => {
+                    self.posters.retry();
                     self.library_data = library;
                     self.filter();
                     self.status = format!("Fichas actualizadas  {ok}     Pendientes  {pending}")
@@ -420,7 +456,8 @@ impl Desktop {
                         self.tab = 1
                     }
                 }
-                Event::Preview(req, p, unmatched, notes) => {
+                Event::Preview(req, p, unmatched, notes, loose) => {
+                    self.batch.loose = loose;
                     self.batch.notes = notes;
                     self.batch.unmatched = unmatched;
                     self.batch.error.clear();
@@ -570,7 +607,19 @@ impl Desktop {
     }
     fn after_move(n: usize, paths: &[(String, String)]) -> Event {
         let result = store::db(&data()).and_then(|mut db| store::moved(&mut db, paths));
-        match result{Ok(library)=>Event::Changed(n,format!("{n} archivos actualizados"),Some(library)),Err(e)=>Event::Changed(n,format!("{n} archivos actualizados. Repite el análisis para refrescar la biblioteca. {e}"),None)}
+        let done = format!(
+            "{} actualizado{}",
+            count(n, "archivo"),
+            if n == 1 { "" } else { "s" }
+        );
+        match result {
+            Ok(library) => Event::Changed(n, done, Some(library)),
+            Err(e) => Event::Changed(
+                n,
+                format!("{done}. Repite el análisis para refrescar la biblioteca. {e}"),
+                None,
+            ),
+        }
     }
     fn disks(&mut self, ui: &mut Ui) {
         let mut open = None;
@@ -578,15 +627,31 @@ impl Desktop {
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
+                let caption = "Elegir carpeta…";
+                let button = WidgetText::from(caption)
+                    .into_galley(
+                        ui,
+                        Some(TextWrapMode::Extend),
+                        f32::INFINITY,
+                        TextStyle::Button,
+                    )
+                    .size()
+                    .x
+                    + ui.spacing().button_padding.x * 2.
+                    + ui.spacing().item_spacing.x;
+                let width = (ui.available_width() - button - 20.).max(100.);
                 ui.add(
-                    TextEdit::singleline(&mut self.path)
+                    theme::input(&mut self.path)
                         .font(TextStyle::Monospace)
-                        .margin(Margin::symmetric(10, 7))
-                        .desired_width((ui.available_width() - 108.).max(100.))
-                        .hint_text("Pega una ruta o arrastra una carpeta"),
+                        .desired_width(width)
+                        .hint_text(if width < 330. {
+                            "Pega o arrastra una carpeta"
+                        } else {
+                            "Pega una ruta o arrastra una carpeta"
+                        }),
                 );
                 if ui
-                    .button("Explorar…")
+                    .button(caption)
                     .on_hover_text("Elegir una carpeta para ver su contenido")
                     .clicked()
                 {
@@ -596,7 +661,7 @@ impl Desktop {
                 }
             });
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.recursive, "Incluir subcarpetas");
+                theme::check(ui, &mut self.recursive, "Incluir subcarpetas");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let empty = self.path.trim().is_empty();
                     if primary(ui, "Analizar vídeos") {
@@ -645,9 +710,9 @@ impl Desktop {
                 ui.heading("Unidades detectadas");
                 muted(
                     ui,
-                    format!(
-                        "{} disponibles",
-                        self.drives.iter().filter(|d| !d.unavailable).count()
+                    count(
+                        self.drives.iter().filter(|d| !d.unavailable).count(),
+                        "disponible",
                     ),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -701,7 +766,7 @@ impl Desktop {
         }
         if let Some(s) = &self.scan {
             ui.collapsing(
-                format!("Último análisis   ·   {} avisos", s.warnings.len()),
+                format!("Último análisis   ·   {}", count(s.warnings.len(), "aviso")),
                 |ui| {
                     ui.label(&s.directory);
                     for w in &s.warnings {
@@ -749,17 +814,17 @@ impl Desktop {
                         }
                         ui.vertical(|ui| {
                             ui.set_width(ui.available_width());
-                            ui.heading(&self.edit.title);
+                            ui.heading(store::title(w, Some(&self.edit)));
                             muted(
                                 ui,
                                 format!(
-                                    "{}   ·   {} vídeos   ·   {}",
+                                    "{}   ·   {}   ·   {}",
                                     if w.series {
-                                        format!("{} temporadas", w.seasons.len())
+                                        count(w.seasons.len(), "temporada")
                                     } else {
                                         "Película".into()
                                     },
-                                    ids.clone().count(),
+                                    count(ids.clone().count(), "vídeo"),
                                     bytes(total)
                                 ),
                             );
@@ -796,9 +861,9 @@ impl Desktop {
 
             for (season, items) in &w.seasons {
                 let label = if w.series {
-                    format!("Temporada {season}   ·   {} archivos", items.len())
+                    format!("Temporada {season}   ·   {}", count(items.len(), "archivo"))
                 } else {
-                    format!("{} archivos", items.len())
+                    count(items.len(), "archivo")
                 };
                 CollapsingHeader::new(label)
                     .id_salt((id, season))
@@ -834,8 +899,7 @@ impl Desktop {
         ui.horizontal_wrapped(|ui| {
             let mut changed = ui
                 .add(
-                    TextEdit::singleline(&mut self.search)
-                        .margin(Margin::symmetric(9, 6))
+                    theme::input(&mut self.search)
                         .desired_width(240.)
                         .hint_text("Título, género, actor, año o IMDb"),
                 )
@@ -861,6 +925,25 @@ impl Desktop {
             muted(ui,"Títulos sin identificar o con huecos entre episodios. Abre una ficha para revisarla.");
         }
         self.metadata_bar(ui);
+        if self.visible.is_empty() {
+            card().show(ui, |ui| {
+                if self.library_data.works.is_empty() {
+                    ui.strong("Tu colección empieza en Mis discos");
+                    muted(ui, "Elige una carpeta y pulsa Analizar vídeos.");
+                    if primary(ui, "Elegir ubicación") {
+                        self.tab = 0
+                    }
+                } else {
+                    ui.strong("Sin coincidencias");
+                    if ui.button("Limpiar búsqueda").clicked() {
+                        self.search.clear();
+                        self.filter = 0;
+                        self.filter()
+                    }
+                }
+            });
+            return;
+        }
         if self.list_view {
             ScrollArea::vertical()
                 .id_salt(("list", self.filter, &self.search))
@@ -942,7 +1025,7 @@ impl Desktop {
                 )
             });
             ui.horizontal_wrapped(|ui| {
-                ui.heading(format!("{} grupos", report.groups.len()));
+                ui.heading(count(report.groups.len(), "grupo"));
                 muted(ui, format!("{} en copias adicionales", bytes(bytes_extra)));
             });
             if report.groups.is_empty() {
@@ -991,6 +1074,9 @@ impl Desktop {
 }
 impl eframe::App for Desktop {
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        if self.unsaved.is_some() {
+            self.persist(self.prefs.clone());
+        }
         if !self.smoke && !self.mutating && self.prefs.updates {
             self.updater.finish();
         }
@@ -1002,20 +1088,37 @@ impl eframe::App for Desktop {
         self.apply_appearance(ctx, _frame);
         theme::background(ctx, self.backdrop);
         self.poll(ctx);
-        self.license.refresh(self.smoke);
+        self.license.refresh(ctx, self.smoke);
+        self.save_when_idle(ctx);
         if !self.limit_notice.is_empty() {
             let mut close = false;
+            let mut license = false;
             let modal = Modal::new(Id::new("limit")).show(ctx, |ui| {
                 ui.set_max_width(350.);
-                ui.heading("Límite diario");
+                ui.heading(if self.limit_reached {
+                    "Límite diario"
+                } else {
+                    "No se pudo comprobar el cupo"
+                });
                 ui.label(&self.limit_notice);
                 muted(
                     ui,
-                    "No se inició el lote. El cupo es compartido por todo el equipo.",
+                    if self.limit_reached {
+                        "No se ha cambiado ningún archivo. El cupo es compartido por todo el equipo."
+                    } else {
+                        "No se ha cambiado ningún archivo."
+                    },
                 );
-                close = primary(ui, "Entendido");
+                ui.horizontal(|ui| {
+                    license = self.tab != 6 && ui.button("Abrir Licencia").clicked();
+                    close = primary(ui, "Entendido");
+                });
             });
-            if close || modal.should_close() {
+            if license {
+                self.tab = 6;
+                self.news = false;
+            }
+            if close || license || modal.should_close() {
                 self.limit_notice.clear()
             }
         }
@@ -1195,7 +1298,11 @@ impl eframe::App for Desktop {
                                 ));
                             }
                             if self.mutating {
-                                ui.label("Espera a que se complete la escritura.");
+                                ui.label(if self.busy == tools::TRANSFER {
+                                    "Puedes pausarlo. Cada original se conserva hasta comprobar su copia."
+                                } else {
+                                    "Espera a que se complete la escritura."
+                                });
                             }
                         });
                         ui.strong(&self.busy);
@@ -1207,7 +1314,20 @@ impl eframe::App for Desktop {
                                     .show_percentage(),
                             );
                         } else if n > 0 {
-                            muted(ui, format!("{n} archivos"))
+                            muted(ui, count(n, "archivo"))
+                        }
+                        if self.busy == tools::TRANSFER {
+                            muted(ui, format!("{n} de {t}"));
+                            let paused = self.cancel.load(Ordering::Relaxed);
+                            if ui
+                                .add_enabled(
+                                    !paused,
+                                    Button::new(if paused { "Pausando…" } else { "Pausar" }),
+                                )
+                                .clicked()
+                            {
+                                self.cancel.store(true, Ordering::Relaxed)
+                            }
                         }
                         if !self.mutating
                             && (self.busy.starts_with("Leyendo carpeta")
@@ -1248,15 +1368,8 @@ impl eframe::App for Desktop {
                         );
                         if wide {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let theme = match self.prefs.appearance.theme_preset.as_str() {
-                                    "obsidian" => "Obsidian",
-                                    "charcoal" => "Charcoal",
-                                    "fjord" => "Fjord",
-                                    "deep-tide" => "Deep Tide",
-                                    "carbon" => "Carbon",
-                                    "glacier" => "Glacier",
-                                    _ => "Papel",
-                                };
+                                let theme =
+                                    appearance::theme_name(&self.prefs.appearance.theme_preset);
                                 ui.label(
                                     RichText::new(format!(
                                         "{theme} Desktop · {}% · {}",
@@ -1303,7 +1416,7 @@ impl eframe::App for Desktop {
                     ui.horizontal(|ui|{
                    ui.label(RichText::new(if self.tab==2&&self.journal.open{"Historial"}else if self.tab==6&&self.news{"Información"}else if self.tab==6&&ui.available_width()<470.{"Ajustes"}else if self.tab==6&&ui.available_width()>590.{"Apariencia y personalización"}else if self.tab==2{"Renombrar por lotes"}else if self.tab==5{"Traslados entre discos"}else{TABS[self.tab]}).font(FontId::new(if compact{24.}else{28.},theme::heading(ui))));
                     if self.tab==6{ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
-                        if theme::animated_button(ui,if self.news{"Preferencias"}else{"Información"},false).clicked(){self.news=!self.news;}
+                        if theme::animated_button(ui,if self.news{"Preferencias"}else{"Información"},false).clicked(){self.news = !self.news;}
                         if !self.news && theme::animated_button(ui,"Atajos",true).clicked(){self.shell.jump_keys=true;}
                     });}
                     if self.tab==0 && self.browser.current().is_some() {ui.with_layout(Layout::right_to_left(Align::Center),|ui|{if ui.button("Ver unidades").clicked(){self.browser=Default::default();}});}
@@ -1353,10 +1466,14 @@ impl eframe::App for Desktop {
                     };
                 } else if let Some((_, p)) = &self.preview {
                     if p.ready_count > 0 {
-                        ui.label(format!(
-                            "Se cambiarán {} nombres de archivo en esta carpeta.",
-                            p.ready_count
-                        ));
+                        ui.label(if p.ready_count == 1 {
+                            "Se cambiará el nombre de 1 archivo en esta carpeta.".to_owned()
+                        } else {
+                            format!(
+                                "Se cambiarán los nombres de {} archivos en esta carpeta.",
+                                p.ready_count
+                            )
+                        });
                     } else {
                         ui.label("Solo se crearán los avisos de capítulos pendientes.");
                     }

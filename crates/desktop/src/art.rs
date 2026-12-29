@@ -2,7 +2,6 @@ use super::*;
 use std::{
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
-    io::Write,
 };
 fn hash(v: &str) -> u64 {
     let mut h = DefaultHasher::new();
@@ -21,7 +20,8 @@ pub fn download(url: &str) -> Option<String> {
         return None;
     }
     let file = path(url);
-    if file.is_file() {
+    // An interrupted write in earlier versions could leave a damaged image.
+    if image::open(&file).is_ok() {
         return Some(url.to_owned());
     }
     let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -52,13 +52,20 @@ pub fn download(url: &str) -> Option<String> {
         .encode_image(&img)
         .ok()?;
     std::fs::create_dir_all(file.parent()?).ok()?;
-    let mut writer = std::fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(file)
-        .ok()?;
-    writer.write_all(&jpeg).ok()?;
+    save(&file, &jpeg).ok()?;
     Some(url.to_owned())
+}
+// The final name only appears once the image is complete.
+fn save(file: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let part = file.with_extension(format!("{}.part", std::process::id()));
+    let result = std::fs::write(&part, bytes).and_then(|_| std::fs::rename(&part, file));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    result
+}
+pub fn available(url: &str) -> bool {
+    !url.is_empty() && path(url).is_file()
 }
 pub fn encoded(url: &str) -> Option<String> {
     use base64::{engine::general_purpose::STANDARD, Engine};
@@ -76,6 +83,10 @@ pub struct Posters {
     cache: HashMap<String, Option<TextureHandle>>,
 }
 impl Posters {
+    /// Looks again for the images that were missing, for example after a download.
+    pub fn retry(&mut self) {
+        self.cache.retain(|_, texture| texture.is_some());
+    }
     pub fn texture(&mut self, ctx: &Context, url: &str) -> Option<TextureId> {
         if url.is_empty() {
             return None;
@@ -111,25 +122,6 @@ impl Desktop {
             .floor()
             .min(370.);
         let height = (width - 18.) * 1.5 + 81.;
-        if self.visible.is_empty() {
-            card().show(ui, |ui| {
-                if self.library_data.works.is_empty() {
-                    ui.strong("Tu colección empieza en Mis discos");
-                    muted(ui, "Elige una carpeta y pulsa Analizar vídeos.");
-                    if primary(ui, "Elegir ubicación") {
-                        self.tab = 0
-                    }
-                } else {
-                    ui.strong("Sin coincidencias");
-                    if ui.button("Limpiar búsqueda").clicked() {
-                        self.search.clear();
-                        self.filter = 0;
-                        self.filter()
-                    }
-                }
-            });
-            return;
-        }
         ScrollArea::vertical()
             .id_salt(("gallery", self.filter, &self.search))
             .show_rows(ui, height, self.visible.len().div_ceil(cols), |ui, rows| {
@@ -140,7 +132,7 @@ impl Desktop {
                             let work = &self.library_data.works[i];
                             let key = store::key(work);
                             let meta = self.library_data.info.get(&key);
-                            let title = meta.map_or(work.title.as_str(), |m| &m.title);
+                            let title = store::title(work, meta);
                             let (r, response) =
                                 ui.allocate_exact_size(vec2(width, height), Sense::click());
                             let hover = theme::transition(
@@ -249,36 +241,36 @@ impl Desktop {
                                 FontId::proportional(12.),
                                 Color32::WHITE,
                             );
-                            let text_p =
-                                p.with_clip_rect(p.clip_rect().intersect(rect.shrink(12.)));
-                            text_p.text(
+                            theme::line(
+                                &p,
                                 rect.left_bottom() + vec2(15., -57.),
                                 Align2::LEFT_TOP,
                                 title,
                                 FontId::new(16., theme::heading(ui)),
                                 palette().text,
+                                rect.width() - 30.,
                             );
-                            let count: usize = work.seasons.values().map(Vec::len).sum();
+                            let files: usize = work.seasons.values().map(Vec::len).sum();
                             let sub = if work.series {
-                                format!("{} temp.   ·   {} vídeos", work.seasons.len(), count)
+                                format!(
+                                    "{} temp.   ·   {}",
+                                    work.seasons.len(),
+                                    count(files, "vídeo")
+                                )
                             } else {
                                 meta.filter(|m| !m.genre.is_empty()).map_or_else(
-                                    || {
-                                        if count == 1 {
-                                            "1 archivo".into()
-                                        } else {
-                                            format!("{count} archivos")
-                                        }
-                                    },
+                                    || count(files, "archivo"),
                                     |m| m.genre.clone(),
                                 )
                             };
-                            text_p.text(
+                            theme::line(
+                                &p,
                                 rect.left_bottom() + vec2(15., -31.),
                                 Align2::LEFT_TOP,
-                                sub,
+                                &sub,
                                 FontId::proportional(13.),
                                 palette().dim,
+                                rect.width() - 30.,
                             );
                             if response
                                 .on_hover_text(title)

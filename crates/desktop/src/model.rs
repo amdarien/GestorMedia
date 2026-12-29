@@ -1,5 +1,7 @@
 use gestormedia_core::{
-    renamer::{NumberingMode, RenameItemInput, RenamePreviewRequest},
+    renamer::{
+        NumberingMode, PreviewStatus, RenameItemInput, RenamePreviewRequest, RenamePreviewResult,
+    },
     scanner::{ScanResult, ScannedFile},
     template::TextCaseMode,
 };
@@ -126,7 +128,12 @@ pub fn group(files: &[ScannedFile]) -> Vec<Work> {
             items.sort_by_key(|&i| files[i].detected.episode)
         }
     }
-    works.into_values().collect()
+    sorted(works.into_values().collect())
+}
+/// Alphabetical order that keeps accented titles next to the rest.
+pub fn sorted(mut works: Vec<Work>) -> Vec<Work> {
+    works.sort_by_cached_key(|w| (crate::store::fold(&w.title), w.series));
+    works
 }
 
 pub fn suggested(scan: &ScanResult) -> String {
@@ -296,6 +303,40 @@ pub fn relative(path: &str, root: &str) -> String {
         .to_string_lossy()
         .into_owned()
 }
+const SUBTITLES: [&str; 8] = ["srt", "ass", "ssa", "vtt", "sub", "idx", "smi", "sup"];
+/// Counts the subtitles of the videos about to change that are not part of the batch.
+/// Players find them by name, so they would stop loading.
+pub fn loose_subtitles(preview: &RenamePreviewResult) -> usize {
+    use std::collections::{HashMap, HashSet};
+    let mut folders = HashMap::<&Path, HashSet<String>>::new();
+    for item in &preview.items {
+        let path = Path::new(&item.source_path);
+        if let (PreviewStatus::Ready, Some(dir), Some(stem)) =
+            (&item.status, path.parent(), path.file_stem())
+        {
+            folders
+                .entry(dir)
+                .or_default()
+                .insert(stem.to_string_lossy().to_lowercase());
+        }
+    }
+    let linked = |name: &str, stems: &HashSet<String>| {
+        let name = name.to_lowercase();
+        let subtitle = name
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| SUBTITLES.contains(&ext));
+        subtitle
+            && name
+                .rmatch_indices('.')
+                .any(|(i, _)| stems.contains(&name[..i]))
+    };
+    folders
+        .iter()
+        .filter_map(|(dir, stems)| Some((std::fs::read_dir(dir).ok()?, stems)))
+        .flat_map(|(files, stems)| files.flatten().map(move |f| (f, stems)))
+        .filter(|(f, stems)| linked(&f.file_name().to_string_lossy(), stems))
+        .count()
+}
 fn companions_in_folder(
     req: &mut RenamePreviewRequest,
     dir: String,
@@ -312,8 +353,7 @@ fn companions_in_folder(
     }
     let mut extensions = Vec::new();
     if subs {
-        extensions
-            .extend(["srt", "ass", "ssa", "vtt", "sub", "idx", "smi", "sup"].map(String::from));
+        extensions.extend(SUBTITLES.map(String::from));
     }
     if nfo {
         extensions.push("nfo".into());

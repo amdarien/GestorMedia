@@ -183,7 +183,7 @@ fn compare(a: &Path, b: &Path, active: &dyn Fn() -> bool) -> Result<()> {
 }
 #[cfg(windows)]
 fn check_streams(path: &Path) -> Result<()> {
-    use std::os::windows::{ffi::OsStrExt, fs::MetadataExt};
+    use std::os::windows::fs::MetadataExt;
     use windows_sys::Win32::{
         Foundation::{ERROR_HANDLE_EOF, ERROR_INVALID_PARAMETER, INVALID_HANDLE_VALUE},
         Storage::FileSystem::*,
@@ -191,11 +191,7 @@ fn check_streams(path: &Path) -> Result<()> {
     if path.metadata()?.file_attributes() & FILE_ATTRIBUTE_ENCRYPTED != 0 {
         return Err("Archivo cifrado. Se omite el traslado entre discos.".into());
     }
-    let wide = path
-        .as_os_str()
-        .encode_wide()
-        .chain(Some(0))
-        .collect::<Vec<_>>();
+    let wide = crate::renamer::wide(path)?;
     let mut data = WIN32_FIND_STREAM_DATA::default();
     let ptr = std::ptr::addr_of_mut!(data).cast();
     // Only transfer a single unnamed stream. Filesystems without streams reject this query.
@@ -251,7 +247,13 @@ fn copy_temp(a: &Path, temp: &Path, active: &dyn Fn() -> bool) -> Result<()> {
     }
     result
 }
-fn perform(c: &Connection, j: &mut Job, active: &dyn Fn() -> bool, force_copy: bool) -> Result<()> {
+fn perform(
+    c: &Connection,
+    j: &mut Job,
+    active: &dyn Fn() -> bool,
+    force_copy: bool,
+    completed: &mut dyn FnMut(&Path, &Path),
+) -> Result<()> {
     while j.done < j.items.len() {
         if !active() {
             return Err("Pausado".into());
@@ -322,6 +324,7 @@ fn perform(c: &Connection, j: &mut Job, active: &dyn Fn() -> bool, force_copy: b
         j.done += 1;
         record(&tx, j)?;
         tx.commit()?;
+        completed(a, b);
     }
     j.state = if j.reverse { "Deshecho" } else { "Completado" }.into();
     record(c, j)
@@ -333,15 +336,17 @@ pub fn run(
     action: String,
     active: &dyn Fn() -> bool,
 ) -> Result<()> {
-    run_tracked(dir, items, id, action, active, &mut |_| {})
+    run_tracked(dir, items, id, action, active, &mut |_, _| {})
 }
+/// Calls `completed` with the origin and destination of each file once its move is recorded,
+/// so the caller knows what changed even if the job stops halfway.
 pub fn run_tracked(
     dir: &Path,
     items: Vec<Item>,
     id: String,
     action: String,
     active: &dyn Fn() -> bool,
-    completed: &mut dyn FnMut(usize),
+    completed: &mut dyn FnMut(&Path, &Path),
 ) -> Result<()> {
     let _lock = changes_lock(dir)?;
     let c = db(dir)?;
@@ -372,10 +377,7 @@ pub fn run_tracked(
         j
     };
     record(&c, &job)?;
-    let start = job.done;
-    let result = perform(&c, &mut job, active, false);
-    completed(job.done.saturating_sub(start));
-    result
+    perform(&c, &mut job, active, false, completed)
 }
 
 #[test]
@@ -401,12 +403,13 @@ fn transfer_cycle() -> Result<()> {
             n.set(n.get() + 1);
             n.get() < 3
         },
-        true
+        true,
+        &mut |_, _| {}
     )
     .is_err());
     assert!(from.exists() && !to.exists());
     let mut job = jobs(&dir)?.remove(0);
-    perform(&c, &mut job, &|| true, true)?;
+    perform(&c, &mut job, &|| true, true, &mut |_, _| {})?;
     assert!(!from.exists() && to.exists());
     fs::write(&from, "colisión")?;
     assert!(run(&dir, vec![], job.id.clone(), "undo".into(), &|| true).is_err());
@@ -420,6 +423,63 @@ fn transfer_cycle() -> Result<()> {
     run(&dir, vec![item], String::new(), "start".into(), &|| true)?;
     assert!(to.exists() && !from.exists());
     drop(c);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+#[test]
+fn pause_reports_the_files_already_moved() -> Result<()> {
+    let dir = std::env::current_dir()?.join(Uuid::new_v4().to_string());
+    fs::create_dir_all(&dir)?;
+    let mut items = vec![];
+    for n in 1..=3 {
+        let from = dir.join(format!("Mar 1x0{n}.mkv"));
+        fs::write(&from, n.to_string())?;
+        items.push(Item {
+            stamp: signature(&from)?,
+            to: dir.join("nuevo").join(from.file_name().unwrap()),
+            from,
+        });
+    }
+    let stop = std::cell::Cell::new(false);
+    let mut moved = vec![];
+    let result = run_tracked(
+        &dir,
+        items.clone(),
+        String::new(),
+        "start".into(),
+        &|| !stop.get(),
+        &mut |a, b| {
+            moved.push((a.to_owned(), b.to_owned()));
+            stop.set(moved.len() == 2);
+        },
+    );
+    assert_eq!(result.unwrap_err().to_string(), "Pausado");
+    let pairs =
+        |r: &[Item]| -> Vec<_> { r.iter().map(|i| (i.from.clone(), i.to.clone())).collect() };
+    assert_eq!(moved, pairs(&items[..2]));
+    let job = jobs(&dir)?.remove(0);
+    assert_eq!((job.done, job.state.as_str()), (2, "Pendiente"));
+    moved.clear();
+    run_tracked(
+        &dir,
+        vec![],
+        job.id.clone(),
+        "resume".into(),
+        &|| true,
+        &mut |a, b| moved.push((a.to_owned(), b.to_owned())),
+    )?;
+    assert_eq!(moved, pairs(&items[2..]));
+    moved.clear();
+    run_tracked(
+        &dir,
+        vec![],
+        job.id,
+        "undo".into(),
+        &|| true,
+        &mut |a, b| moved.push((b.to_owned(), a.to_owned())),
+    )?;
+    moved.reverse();
+    assert_eq!(moved, pairs(&items));
     fs::remove_dir_all(dir)?;
     Ok(())
 }

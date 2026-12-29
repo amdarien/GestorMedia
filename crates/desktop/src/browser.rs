@@ -1,6 +1,9 @@
-use super::{bytes, muted, palette};
+use super::{bytes, count, muted, palette, store::fold, theme};
 use eframe::egui::*;
-use gestormedia_core::{inventory, scanner::default_video_extensions};
+use gestormedia_core::{
+    inventory,
+    scanner::{default_video_extensions, natural_order},
+};
 use std::{
     path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
@@ -62,7 +65,7 @@ pub fn read(root: PathBuf, cancel: &AtomicBool) -> Result<Folder, String> {
             videos += 1;
         }
         rows.push(Row {
-            normalized: name.to_lowercase(),
+            normalized: fold(&name),
             name,
             dir,
             size: m.len(),
@@ -71,7 +74,7 @@ pub fn read(root: PathBuf, cancel: &AtomicBool) -> Result<Folder, String> {
     rows.sort_unstable_by(|a, b| {
         b.dir
             .cmp(&a.dir)
-            .then_with(|| a.normalized.cmp(&b.normalized))
+            .then_with(|| natural_order(&a.normalized, &b.normalized))
     });
     Ok(Folder {
         root,
@@ -92,7 +95,7 @@ pub struct Browser {
 impl Browser {
     fn refresh(&mut self) {
         self.selected = None;
-        let q = self.query.to_lowercase();
+        let q = fold(self.query.trim());
         self.matches.clear();
         if let Some(t) = self.tabs.get(self.active) {
             self.matches.extend(
@@ -144,6 +147,7 @@ impl Browser {
                         .add(
                             Button::new(name.as_ref())
                                 .selected(i == self.active)
+                                .corner_radius(10)
                                 .truncate(),
                         )
                         .on_hover_text(t.root.display().to_string())
@@ -151,11 +155,7 @@ impl Browser {
                     {
                         switch = Some(i)
                     }
-                    if ui
-                        .small_button("×")
-                        .on_hover_text("Cerrar pestaña")
-                        .clicked()
-                    {
+                    if theme::dismiss(ui, &format!("Cerrar {name}")).clicked() {
                         close = Some(i)
                     }
                 });
@@ -190,7 +190,7 @@ impl Browser {
             }
             if ui
                 .add(
-                    TextEdit::singleline(&mut self.query)
+                    theme::input(&mut self.query)
                         .desired_width(192.)
                         .hint_text("Filtrar esta carpeta"),
                 )
@@ -203,10 +203,14 @@ impl Browser {
         muted(
             ui,
             format!(
-                "{} carpetas   ·   {} vídeos   ·   {} sin leer",
-                tab.rows.len() - tab.videos,
-                tab.videos,
-                tab.skipped
+                "{}   ·   {}{}",
+                count(tab.rows.len() - tab.videos, "carpeta"),
+                count(tab.videos, "vídeo"),
+                if tab.skipped > 0 {
+                    format!("   ·   {} sin leer", tab.skipped)
+                } else {
+                    String::new()
+                }
             ),
         );
         if self.matches.is_empty() {
@@ -276,7 +280,7 @@ impl Browser {
                             let c = rect.left_center() + vec2(17., 0.);
                             let p = ui.painter();
                             if row.dir {
-                                let amber = Color32::from_rgb(238, 186, 102);
+                                let amber = palette().amber;
                                 p.rect_filled(
                                     Rect::from_min_size(c - vec2(9., 7.), vec2(9., 6.)),
                                     2.,
@@ -299,12 +303,14 @@ impl Browser {
                                 rect.min + vec2(37., 0.),
                                 rect.max - vec2(103., 0.),
                             );
-                            p.with_clip_rect(clip.intersect(ui.clip_rect())).text(
+                            theme::line(
+                                p,
                                 clip.left_center(),
                                 Align2::LEFT_CENTER,
                                 &row.name,
                                 FontId::proportional(14.),
                                 ui.visuals().text_color(),
+                                clip.width(),
                             );
                             p.text(
                                 rect.right_center() - vec2(9., 0.),
@@ -428,7 +434,7 @@ mod tests {
             root: PathBuf::from(name),
             rows: vec![Row {
                 name: name.into(),
-                normalized: name.to_lowercase(),
+                normalized: fold(name),
                 dir: true,
                 size: 0,
             }],
@@ -447,5 +453,8 @@ mod tests {
         assert_eq!(b.tabs.len(), 2);
         assert_eq!(b.current(), Some(PathBuf::from("Películas")));
         assert!(b.query.is_empty());
+        b.query = " pelicul".into();
+        b.refresh();
+        assert_eq!(b.matches, vec![0]);
     }
 }

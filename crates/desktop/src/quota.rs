@@ -32,6 +32,15 @@ struct State {
     #[serde(default)]
     boot: [u8; 16],
 }
+/// The remaining changes do not cover the batch. Any other error means the counter failed.
+#[derive(Debug)]
+pub struct Exceeded(String);
+impl std::fmt::Display for Exceeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Exceeded {}
 #[derive(Default)]
 pub struct Balance {
     pub generation: u64,
@@ -74,7 +83,7 @@ impl State {
         match action {
             Action::Spend(n) => {
                 if n > LIMIT - self.used {
-                    return Err(format!("Quedan {} de {LIMIT} cambios en este equipo. El lote requiere {n}. Reduce la selección o activa una licencia.",LIMIT-self.used).into());
+                    return Err(Exceeded(format!("Quedan {} de {LIMIT} cambios en este equipo. El lote requiere {n}. Reduce la selección o activa una licencia.",LIMIT-self.used)).into());
                 }
                 self.used += n;
             }

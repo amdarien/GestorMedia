@@ -1,5 +1,18 @@
 # Notas de versión de GestorMedia
 
+## Pendiente de publicar · Correcciones y lectura más clara
+- Puedes pausar un traslado desde la barra inferior y ver cuántos vídeos lleva. La biblioteca se actualiza con los que ya se movieron, también si el traslado se detiene por un error.
+- Renombrar, apartar en cuarentena y trasladar funcionan con rutas de más de 260 caracteres.
+- Si un vídeo cambia o no se puede leer mientras buscas duplicados, se muestra un aviso y se comparan los demás.
+- Renombrar avisa cuando los subtítulos de un vídeo conservarían el nombre anterior. Pulsa «Incluir subtítulos» para cambiarlos a la vez.
+- La búsqueda no distingue acentos y da prioridad a los títulos. «Élite» se ordena junto a los demás títulos con E.
+- La búsqueda de series por su identificador de IMDb vuelve a funcionar con TVmaze.
+- Un registro dañado ya no impide abrir la biblioteca. Si no se pueden leer tus preferencias, se guarda una copia y se usan las iniciales.
+- Al guardar la ficha de una película, GestorMedia te avisa si ya tenía un NFO y no gasta cupo si no hay nada que escribir.
+- «Olvidar clave» elimina también la clave de TMDB que guardó la versión 1.x.
+- Las casillas, los campos y los iconos se distinguen mejor con los temas claros, y el contorno del teclado aparece en más controles.
+- Para mover un archivo con conflicto a la carpeta Error también puedes pulsar su fila.
+
 ## 2.2.8 · Controles y navegación con teclado
 - Los botones responden al pasar el cursor y al pulsarlos sin desplazar el resto de la interfaz.
 - Al navegar con Tab, el contorno indica de inmediato qué botón, interruptor o ficha de la biblioteca tiene el foco.

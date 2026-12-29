@@ -45,6 +45,29 @@ impl Default for Settings {
         }
     }
 }
+/// Lowercase text without accents, so a search for "pelicula" finds "Película".
+pub fn fold(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
+        .map(|c| match c {
+            'á' | 'à' | 'ä' | 'â' | 'ã' | 'å' => 'a',
+            'é' | 'è' | 'ë' | 'ê' => 'e',
+            'í' | 'ì' | 'ï' | 'î' => 'i',
+            'ó' | 'ò' | 'ö' | 'ô' | 'õ' | 'ø' => 'o',
+            'ú' | 'ù' | 'ü' | 'û' => 'u',
+            'ñ' => 'n',
+            'ç' => 'c',
+            c => c,
+        })
+        .collect()
+}
+/// Title of the saved details, or the one from the file name if they have none.
+pub fn title<'a>(w: &'a model::Work, meta: Option<&'a Meta>) -> &'a str {
+    meta.map(|m| m.title.as_str())
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or(&w.title)
+}
 fn norm(value: &str) -> String {
     value
         .trim()
@@ -88,14 +111,22 @@ pub fn db(dir: &Path) -> Result<Connection> {
  CREATE TABLE IF NOT EXISTS meta(id TEXT PRIMARY KEY,json TEXT NOT NULL);")?;
     Ok(db)
 }
-pub fn preferences(db: &Connection) -> Result<Settings> {
+/// If the saved row cannot be read, it is copied to row 2 before any change replaces it.
+pub fn preferences(db: &Connection) -> Result<(Settings, Option<String>)> {
     let s: Option<String> = db
         .query_row("SELECT json FROM prefs WHERE id=1", [], |r| r.get(0))
         .optional()?;
-    Ok(match s {
-        Some(raw) => serde_json::from_str(&raw)?,
-        None => Settings::default(),
-    })
+    let Some(raw) = s else {
+        return Ok(Default::default());
+    };
+    if let Ok(saved) = serde_json::from_str(&raw) {
+        return Ok((saved, None));
+    }
+    db.execute("INSERT OR REPLACE INTO prefs VALUES(2,?)", [&raw])?;
+    Ok((
+        Settings::default(),
+        Some("No se pudieron leer tus preferencias. Se usan las iniciales y se guardó una copia de las anteriores.".into()),
+    ))
 }
 pub fn save(settings: &Settings) -> Result<()> {
     db(&super::data())?.execute(
@@ -114,6 +145,8 @@ pub struct Collection {
     pub files: Vec<ScannedFile>,
     pub info: BTreeMap<String, Meta>,
     pub works: Vec<model::Work>,
+    /// Rows that could not be read. They stay in the database.
+    pub damaged: usize,
 }
 pub enum Update {
     Full(Collection),
@@ -141,11 +174,11 @@ impl Collection {
             .works
             .iter()
             .map(|w| {
-                let mut text = w.title.to_lowercase();
+                let mut text = fold(&w.title);
                 if let Some(m) = self.info.get(&key(w)) {
                     for t in [&m.genre, &m.cast, &m.title, &m.year, &m.imdb, &m.original] {
                         text.push('\n');
-                        text.push_str(&t.to_lowercase());
+                        text.push_str(&fold(t));
                     }
                 }
                 text
@@ -221,7 +254,7 @@ impl Collection {
                     }
                 }
             }
-            self.works = combined.into_values().collect();
+            self.works = model::sorted(combined.into_values().collect());
         }
         self.reindex();
     }
@@ -236,13 +269,21 @@ pub fn load(db: &Connection) -> Result<Collection> {
     let mut out = Collection::default();
     let mut q = db.prepare("SELECT json FROM files ORDER BY path")?;
     for row in q.query_map([], |r| r.get::<_, String>(0))? {
-        out.files.push(serde_json::from_str(&row?)?)
+        match serde_json::from_str(&row?) {
+            Ok(file) => out.files.push(file),
+            Err(_) => out.damaged += 1,
+        }
     }
     out.works = model::group(&out.files);
     let mut m = db.prepare("SELECT id,json FROM meta")?;
     for row in m.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
         let (id, text) = row?;
-        out.info.insert(id, serde_json::from_str(&text)?);
+        match serde_json::from_str(&text) {
+            Ok(info) => {
+                out.info.insert(id, info);
+            }
+            Err(_) => out.damaged += 1,
+        }
     }
     out.paths = out.files.iter().map(|f| norm(&f.full_path)).collect();
     out.reindex();
@@ -426,6 +467,58 @@ mod tests {
         prefs.exclusions = vec!["Media/Local".into()];
         assert!(prefs.local("Media/LOCAL/T1"));
         assert!(!prefs.local("Media/Locales"));
+    }
+    #[test]
+    fn damaged_rows_do_not_block_the_library_or_erase_preferences() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE files(path TEXT,parent TEXT,json TEXT);
+             CREATE TABLE prefs(id INTEGER PRIMARY KEY,json TEXT NOT NULL);
+             CREATE TABLE meta(id TEXT,json TEXT);
+             INSERT INTO files VALUES('a','','{');
+             INSERT INTO meta VALUES('x','{'),('y','{\"title\":\"Mar\"}');",
+        )?;
+        let library = load(&db)?;
+        assert_eq!((library.files.len(), library.damaged), (0, 2));
+        assert_eq!(library.info["y"].title, "Mar");
+
+        assert!(preferences(&db)?.1.is_none());
+        let saved = Settings {
+            prefer_list: true,
+            ..Default::default()
+        };
+        db.execute(
+            "INSERT INTO prefs VALUES(1,?)",
+            [serde_json::to_string(&saved)?],
+        )?;
+        let (prefs, notice) = preferences(&db)?;
+        assert!(prefs.prefer_list && notice.is_none());
+        db.execute("UPDATE prefs SET json='{\"motion\":7}' WHERE id=1", [])?;
+        let (prefs, notice) = preferences(&db)?;
+        assert!(!prefs.prefer_list && notice.is_some());
+        let copy: String = db.query_row("SELECT json FROM prefs WHERE id=2", [], |r| r.get(0))?;
+        assert_eq!(copy, "{\"motion\":7}");
+        Ok(())
+    }
+    #[test]
+    fn search_ignores_accents_and_sorts_them_in_place() {
+        assert_eq!(fold("PELÍCULA Ñandú"), "pelicula nandu");
+        assert_eq!(fold("pel\u{ed}cula"), fold("peli\u{301}cula"));
+        let work = |title: &str| model::Work {
+            title: title.into(),
+            series: false,
+            seasons: Default::default(),
+        };
+        let titles: Vec<_> = model::sorted(vec![work("Zorro"), work("Élite"), work("Duna")])
+            .into_iter()
+            .map(|w| w.title)
+            .collect();
+        assert_eq!(titles, ["Duna", "Élite", "Zorro"]);
+        let w = work("Duna");
+        let mut meta = Meta::default();
+        assert_eq!(title(&w, Some(&meta)), "Duna");
+        meta.title = "Dune".into();
+        assert_eq!(title(&w, Some(&meta)), "Dune");
     }
     #[test]
     fn reopen_relocate_quarantine() -> Result<()> {

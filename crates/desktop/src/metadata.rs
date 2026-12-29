@@ -67,7 +67,20 @@ pub fn tmdb_token(action: String, token: Option<String>) -> Result<String, Strin
                 result
             }
             "forget" => {
-                CredDeleteW(target, CRED_TYPE_GENERIC, None).map_err(|e| e.to_string())?;
+                // The key saved by 1.x would be used again if only the current one were deleted.
+                let names = if cfg!(feature = "trial") {
+                    vec![target]
+                } else {
+                    vec![native, legacy]
+                };
+                let mut found = false;
+                for name in names.into_iter().filter(|n| present(*n)) {
+                    CredDeleteW(name, CRED_TYPE_GENERIC, None).map_err(|e| e.to_string())?;
+                    found = true;
+                }
+                if !found {
+                    return Err("No hay ninguna clave guardada.".into());
+                }
                 Ok(String::new())
             }
             _ => Err("Acción desconocida".into()),
@@ -77,6 +90,34 @@ pub fn tmdb_token(action: String, token: Option<String>) -> Result<String, Strin
 
 use crate::store::Meta;
 use serde_json::Value;
+// TVmaze answers a search by ID with a redirect to the series. No other one is followed.
+fn series_redirect(status: u16, location: &str) -> Option<&str> {
+    let id = location.strip_prefix("https://api.tvmaze.com/shows/")?;
+    (matches!(status, 301 | 302 | 307 | 308)
+        && !id.is_empty()
+        && id.bytes().all(|b| b.is_ascii_digit()))
+    .then_some(location)
+}
+// Removes the tags and the common entities of a TVmaze summary.
+fn plain(html: &str) -> String {
+    let mut text = regex::Regex::new("<[^>]+>")
+        .unwrap()
+        .replace_all(html, "")
+        .into_owned();
+    // The ampersand goes last so "&amp;lt;" does not become a tag.
+    for (entity, value) in [
+        ("&nbsp;", " "),
+        ("&quot;", "\""),
+        ("&#39;", "'"),
+        ("&apos;", "'"),
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&amp;", "&"),
+    ] {
+        text = text.replace(entity, value);
+    }
+    text.trim().to_owned()
+}
 fn get(endpoint: &str, args: &[(&str, &str)], token: &str) -> Result<Value, String> {
     let mut url = url::Url::parse(endpoint).map_err(|_| "Consulta incorrecta")?;
     url.query_pairs_mut().extend_pairs(args);
@@ -96,7 +137,15 @@ fn get(endpoint: &str, args: &[(&str, &str)], token: &str) -> Result<Value, Stri
     let mut response = req
         .call()
         .map_err(|_| "El proveedor no respondió. Comprueba la conexión y la clave de acceso.")?;
-    if response.status() != 200 {
+    let status = response.status().as_u16();
+    let location = response.headers().get("location");
+    if let Some(url) = location
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| series_redirect(status, v))
+    {
+        return get(url, &[], "");
+    }
+    if status != 200 {
         return Err("No se pudo consultar la ficha".into());
     }
     let text = response
@@ -161,7 +210,7 @@ pub fn lookup(m: &Meta, series: bool, token: &str) -> Result<Meta, String> {
     }
     if token.is_empty() {
         if !series {
-            return Err("Añade tu clave de TMDB en Configuración para buscar películas".into());
+            return Err("Añade tu clave de TMDB en Apariencia y ajustes para buscar películas".into());
         }
         let show = if m.imdb.is_empty() {
             let rows = get("https://api.tvmaze.com/search/shows", &[("q", title)], "")?;
@@ -181,10 +230,7 @@ pub fn lookup(m: &Meta, series: bool, token: &str) -> Result<Meta, String> {
             genre: list(&show["genres"]),
             cast: list(&cast),
             imdb: field(&show["externals"], "imdb"),
-            plot: regex::Regex::new("<[^>]+>")
-                .unwrap()
-                .replace_all(&field(&show, "summary"), "")
-                .into(),
+            plot: plain(&field(&show, "summary")),
             poster: crate::art::download(&field(&show["image"], "medium")).unwrap_or_default(),
             original: field(&show, "name"),
             source: "TVmaze".into(),
@@ -259,6 +305,39 @@ pub fn initial(title: &str) -> Meta {
         }
     }
     m
+}
+#[test]
+fn only_follows_tvmaze_series() {
+    let ok = "https://api.tvmaze.com/shows/82";
+    assert_eq!(series_redirect(301, ok), Some(ok));
+    assert!(series_redirect(200, ok).is_none());
+    for url in [
+        "http://api.tvmaze.com/shows/82",
+        "https://api.tvmaze.com/shows/",
+        "https://api.tvmaze.com/shows/82@example.com",
+        "https://api.tvmaze.com.example.com/shows/82",
+        "/shows/82",
+    ] {
+        assert!(series_redirect(301, url).is_none(), "{url}");
+    }
+}
+#[test]
+fn plain_summaries() {
+    assert_eq!(
+        plain("<p><b>Mar &amp; cielo</b> &quot;uno&quot; &amp;lt;b&amp;gt;</p>"),
+        "Mar & cielo \"uno\" &lt;b&gt;"
+    );
+}
+#[test]
+#[ignore = "Consulta TVmaze por Internet"]
+fn series_by_imdb() {
+    let show = get(
+        "https://api.tvmaze.com/lookup/shows",
+        &[("imdb", "tt0944947")],
+        "",
+    )
+    .unwrap();
+    assert_eq!(show["id"], 82);
 }
 #[test]
 fn ambiguity() {

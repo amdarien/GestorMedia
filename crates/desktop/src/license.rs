@@ -247,13 +247,13 @@ impl Drop for Permit {
         }
     }
 }
-pub fn reserve(count: usize) -> Result<Permit, String> {
+pub fn reserve(count: usize) -> store::Result<Permit> {
     if count == 0 {
         return Ok(Permit::default());
     }
-    let mut db = open().map_err(|e| e.to_string())?;
+    let mut db = open()?;
     let day = today();
-    let plan = check(&mut db, &day, count, code(), PUBLIC, None).map_err(|e| e.to_string())?;
+    let plan = check(&mut db, &day, count, code(), PUBLIC, None)?;
     Ok(Permit {
         generation: (!plan.paid).then_some(plan.generation),
         count,
@@ -284,14 +284,36 @@ fn read_plan(path: Option<&Path>) -> store::Result<Plan> {
 #[derive(Default)]
 pub struct Panel {
     plan: Plan,
+    known: bool,
+    pending: Option<mpsc::Receiver<Plan>>,
     last: Option<Instant>,
     notice: String,
 }
 impl Panel {
     pub fn invalidate(&mut self) {
-        self.last = None
+        self.last = None;
+        // A reading that started before the change could show the old balance.
+        self.pending = None;
     }
-    pub fn refresh(&mut self, smoke: bool) {
+    // The counter can take almost a second if another account is using it, so it is read
+    // on another thread.
+    pub fn refresh(&mut self, ctx: &Context, smoke: bool) {
+        if let Some(rx) = &self.pending {
+            match rx.try_recv() {
+                Ok(plan) => {
+                    self.plan = plan;
+                    self.known = true;
+                    if !self.plan.unavailable
+                        && self.notice == "Esperando la autorización de Windows…"
+                    {
+                        self.notice = "Contador compartido configurado.".into();
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => {}
+            }
+            self.pending = None;
+        }
         if self.last.is_some_and(|v| {
             v.elapsed() < Duration::from_secs(if self.plan.unavailable { 2 } else { 10 })
         }) {
@@ -299,26 +321,32 @@ impl Panel {
         }
         self.last = Some(Instant::now());
         if smoke {
+            self.known = true;
             self.plan.left = LIMIT;
             self.plan.minutes = 1440;
             return;
         }
-        self.plan = read_plan(None).unwrap_or_else(|e| Plan {
-            unavailable: true,
-            detail: e.to_string(),
-            ..Default::default()
+        let (tx, rx) = mpsc::channel();
+        self.pending = Some(rx);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(read_plan(None).unwrap_or_else(|e| Plan {
+                unavailable: true,
+                detail: e.to_string(),
+                ..Default::default()
+            }));
+            ctx.request_repaint();
         });
-        if !self.plan.unavailable && self.notice == "Esperando la autorización de Windows…" {
-            self.notice = "Contador compartido configurado.".into();
-        }
     }
     pub fn label(&self) -> String {
-        if self.plan.unavailable {
+        if !self.known {
+            "Comprobando…".into()
+        } else if self.plan.unavailable {
             "Sin saldo verificado".into()
         } else if self.plan.paid {
             "Ilimitado".into()
         } else {
-            format!("Gratis · {}/50", self.plan.left)
+            format!("Gratis · {}/{LIMIT}", self.plan.left)
         }
     }
     pub fn show(&mut self, ui: &mut Ui, smoke: bool) {
@@ -348,7 +376,7 @@ impl Panel {
                     self.invalidate();
                 }
                 if ui.button("Volver a comprobar").clicked(){self.invalidate();}
-            }else if !self.plan.paid{
+            }else if self.known && !self.plan.paid{
                 ui.add(ProgressBar::new(self.plan.left as f32/LIMIT as f32).fill(palette().accent).desired_height(5.));
                 let label=if self.plan.left==LIMIT{"Las 24 horas empiezan con el primer cambio.".into()}else{format!("Renovación en {} h {:02} min.",self.plan.minutes/60,self.plan.minutes%60)};
                 muted(ui,format!("{} cambios disponibles para todo el equipo. {label}",self.plan.left));
@@ -362,7 +390,7 @@ impl Panel {
                 if primary(ui,if self.plan.paid{"Renovar licencia"}else{"Activar licencia"})&&!smoke{
                     if let Some(path)=rfd::FileDialog::new().add_filter("Licencia GestorMedia",&["gmlic"]).pick_file(){
                         match read_plan(Some(&path)){
-                            Ok(plan)=>{self.plan=plan;self.notice="Licencia activada para todos los usuarios de Windows.".into()},
+                            Ok(plan)=>{self.invalidate();self.plan=plan;self.known=true;self.notice="Licencia activada para todos los usuarios de Windows.".into()},
                             Err(e)=>self.notice=e.to_string()
                         }
                     }
@@ -377,7 +405,8 @@ impl Desktop {
         match reserve(count) {
             Ok(value) => Some(value),
             Err(e) => {
-                self.limit_notice = e;
+                self.limit_reached = e.is::<quota::Exceeded>();
+                self.limit_notice = e.to_string();
                 self.license.invalidate();
                 None
             }

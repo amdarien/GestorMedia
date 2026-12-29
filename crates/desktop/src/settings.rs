@@ -9,8 +9,14 @@ pub struct Config {
 }
 impl Desktop {
     pub fn persist(&mut self, next: store::Settings) {
+        self.unsaved = None;
         if self.smoke {
             self.prefs = next;
+            return;
+        }
+        if !self.prefs_ready {
+            self.prefs = next;
+            self.status = "No se pudieron leer tus preferencias guardadas. El cambio dura hasta que cierres GestorMedia.".into();
             return;
         }
         match store::save(&next) {
@@ -19,6 +25,21 @@ impl Desktop {
                 self.status = "Preferencias guardadas".into()
             }
             Err(e) => self.status = format!("No se pudo guardar. {e}"),
+        }
+    }
+    /// Shows the change now and saves it when the pointer is released. A slider or a color
+    /// picker changes on every frame and each save waits for the disk.
+    pub fn persist_soon(&mut self, next: store::Settings) {
+        self.prefs = next;
+        self.unsaved = Some(Instant::now());
+    }
+    pub fn save_when_idle(&mut self, ctx: &Context) {
+        const WAIT: Duration = Duration::from_millis(400);
+        let Some(changed) = self.unsaved else { return };
+        if changed.elapsed() >= WAIT && !ctx.input(|i| i.pointer.any_down()) {
+            self.persist(self.prefs.clone());
+        } else {
+            ctx.request_repaint_after(WAIT);
         }
     }
     pub fn use_profile(&mut self, name: String, p: &store::Profile) {
@@ -54,11 +75,7 @@ impl Desktop {
                         use_saved = Some((name.clone(), p.clone(), true));
                         ui.close_menu();
                     }
-                    if ui
-                        .small_button("×")
-                        .on_hover_text("Quitar perfil")
-                        .clicked()
-                    {
+                    if theme::dismiss(ui, &format!("Quitar el perfil {name}")).clicked() {
                         remove = Some(name.clone());
                         ui.close_menu()
                     }
@@ -127,7 +144,7 @@ impl Desktop {
         muted(ui,"Guarda tu clave de TMDB en el Administrador de credenciales. Sin clave, TVmaze permite buscar series.");
         ui.horizontal_wrapped(|ui| {
             ui.add(
-                TextEdit::singleline(&mut self.config.token)
+                theme::input(&mut self.config.token)
                     .password(true)
                     .hint_text("Clave o token de TMDB"),
             );
@@ -217,7 +234,7 @@ impl Desktop {
  ui.heading("Exclusiones de metadatos");
  muted(ui,"Los nombres se aplican en todos los discos. Una ruta cubre también sus subcarpetas. Las fichas excluidas se gestionan solo en local.");
  ui.horizontal_wrapped(|ui|{
- ui.add(TextEdit::singleline(&mut self.config.exclusion).hint_text("Nombre o ruta"));
+ ui.add(theme::input(&mut self.config.exclusion).hint_text("Nombre o ruta"));
  let mut add=theme::animated_button(ui,"Añadir",false).clicked();
  if theme::animated_button(ui,"Elegir carpeta",false).clicked(){if let Some(p)=rfd::FileDialog::new().pick_folder(){self.config.exclusion=p.display().to_string();add=true}}
  let value=self.config.exclusion.trim().to_string();

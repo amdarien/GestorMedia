@@ -186,8 +186,9 @@ impl Desktop {
             self.live.pending = None;
             if !self.live.stale {
                 match result {
-                    Ok(Event::Preview(req, p, n, notes)) => {
+                    Ok(Event::Preview(req, p, n, notes, loose)) => {
                         self.batch.notes = notes;
+                        self.batch.loose = loose;
                         self.live.index(&req, &p);
                         if self.smoke && std::env::var_os("GESTORMEDIA_GROUP_TEST").is_some() {
                             self.live.groups.expanded.insert(0);
@@ -283,7 +284,8 @@ impl Desktop {
                     } else {
                         vec![]
                     };
-                    Event::Preview(Box::new(req), p, n, notes)
+                    let loose = if subs { 0 } else { model::loose_subtitles(&p) };
+                    Event::Preview(Box::new(req), p, n, notes, loose)
                 });
             let _ = tx.send(result);
             ctx.request_repaint();
@@ -293,21 +295,20 @@ impl Desktop {
         let mut changed = false;
         ui.set_max_width(324.);
         ui.strong("Archivos asociados");
-        changed |= ui.checkbox(&mut self.batch.nfo, "NFO").changed();
+        changed |= theme::check(ui, &mut self.batch.nfo, "NFO").changed();
         if self.batch.nfo {
-            changed |= ui
-                .checkbox(
-                    &mut self.batch.recover,
-                    "Recuperar NFO por temporada y capítulo",
-                )
-                .changed();
+            changed |= theme::check(
+                ui,
+                &mut self.batch.recover,
+                "Recuperar NFO por temporada y capítulo",
+            )
+            .changed();
         }
-        changed |= ui.checkbox(&mut self.subtitles, "Subtítulos").changed();
+        changed |= theme::check(ui, &mut self.subtitles, "Subtítulos").changed();
         ui.separator();
         ui.strong("Numeración y formato");
         let mut write = self.prefs.write_gaps;
-        if ui
-            .checkbox(&mut write, "Crear TXT de capítulos faltantes")
+        if theme::check(ui, &mut write, "Crear TXT de capítulos faltantes")
             .on_hover_text(
                 "Solo huecos internos de cada temporada. Nunca reemplaza un TXT existente.",
             )
@@ -319,7 +320,7 @@ impl Desktop {
             changed = true;
         }
         ui.horizontal(|ui| {
-            changed |= ui.checkbox(&mut self.seq, "Secuencial").changed();
+            changed |= theme::check(ui, &mut self.seq, "Secuencial").changed();
             if self.seq {
                 ui.label("Desde");
                 changed |= ui
@@ -489,7 +490,7 @@ impl Desktop {
                         && self.scan.as_ref().is_some_and(|s| !s.files.is_empty())
                     {
                         let (t, c) = if self.gaps.is_empty() {
-                            ("0 huecos de numeración".to_owned(), success())
+                            ("Sin huecos de numeración".to_owned(), success())
                         } else {
                             ("Revisar numeración".to_owned(), p.warning)
                         };
@@ -497,15 +498,23 @@ impl Desktop {
                         let center = r.center();
                         let st = Stroke::new(1.5_f32, c);
                         ui.painter().circle_stroke(center, 7., st);
-                        ui.painter().add(Shape::line(
-                            vec![
-                                center + vec2(-3., 0.),
-                                center + vec2(-1., 2.),
-                                center + vec2(3., -2.),
-                            ],
-                            st,
-                        ));
-                        ui.label(label(t).color(c)).on_hover_text(&self.gaps);
+                        if self.gaps.is_empty() {
+                            ui.painter().add(Shape::line(
+                                vec![
+                                    center + vec2(-3., 0.),
+                                    center + vec2(-1., 2.),
+                                    center + vec2(3., -2.),
+                                ],
+                                st,
+                            ));
+                            ui.label(label(t).color(c));
+                        } else {
+                            ui.painter()
+                                .line_segment([center - vec2(0., 3.5), center + vec2(0., 0.5)], st);
+                            ui.painter().circle_filled(center + vec2(0., 3.2), 1., c);
+                            ui.label(label(t).color(c))
+                                .on_hover_text(format!("Faltan capítulos. {}", self.gaps));
+                        }
                     }
                 });
             });
@@ -687,7 +696,7 @@ impl Desktop {
         let small = w < 630.;
         let pad = if small { 8. } else { 16. };
         let a = if small { 75. } else { 96. };
-        let status = if small { 77. } else { 110. };
+        let status = if small { 98. } else { 110. };
         let mid = (w + a - status) / 2.;
         let row_h = if p.compact { 34. } else { 41. };
         let text = |pen: &Painter, x: f32, y: f32, s: &str, c: Color32| {
@@ -725,10 +734,7 @@ impl Desktop {
                     pos2(head.left() + offset, head.center().y),
                     Align2::LEFT_CENTER,
                     caption,
-                    FontId::new(
-                        if small { 10. } else { 12. },
-                        FontFamily::Name("label".into()),
-                    ),
+                    FontId::new(12., FontFamily::Name("label".into())),
                     p.dim,
                 );
             }
@@ -801,19 +807,14 @@ impl Desktop {
                                     r.left_center() + vec2(22., 0.),
                                     Stroke::new(1.5_f32, p.accent),
                                 );
-                                let mut job = text::LayoutJob::simple_singleline(
-                                    title.clone(),
+                                theme::line(
+                                    pen,
+                                    r.left_center() + vec2(42., 0.),
+                                    Align2::LEFT_CENTER,
+                                    title,
                                     FontId::proportional(14.),
                                     p.accent,
-                                );
-                                job.wrap.max_width = r.width() - 52.;
-                                job.wrap.max_rows = 1;
-                                job.wrap.break_anywhere = true;
-                                let g = pen.layout_job(job);
-                                pen.galley(
-                                    r.left_center() + vec2(42., -g.size().y / 2.),
-                                    g,
-                                    p.accent,
+                                    r.width() - 52.,
                                 );
                                 res.on_hover_text(title);
                                 continue;
@@ -954,19 +955,14 @@ impl Desktop {
                                     text(&painter, x + l, y, &format!("… {suffix}"), c);
                                     return;
                                 }
-                                let mut job = text::LayoutJob::simple_singleline(
-                                    name.to_owned(),
+                                theme::line(
+                                    &painter,
+                                    pos2(x + l, y),
+                                    Align2::LEFT_CENTER,
+                                    name,
                                     font,
                                     if highlight { p.text } else { p.dim },
-                                );
-                                job.wrap.max_rows = 1;
-                                job.wrap.max_width = bounds.width();
-                                job.wrap.break_anywhere = true;
-                                let galley = painter.layout_job(job);
-                                painter.galley(
-                                    pos2(x + l, y - galley.size().y / 2.),
-                                    galley,
-                                    p.dim,
+                                    bounds.width(),
                                 );
                                 return;
                             }
@@ -1021,10 +1017,7 @@ impl Desktop {
                         ));
                         let tag = pen.layout_no_wrap(
                             state.into(),
-                            FontId::new(
-                                if small { 10. } else { 12. },
-                                FontFamily::Name("label".into()),
-                            ),
+                            FontId::new(12., FontFamily::Name("label".into())),
                             ink,
                         );
                         let right = r.right() - pad;
@@ -1034,6 +1027,17 @@ impl Desktop {
                         );
                         pen.rect_filled(badge, 5., ink.gamma_multiply(0.15));
                         pen.galley(badge.center() - tag.size() / 2., tag, ink);
+                        theme::focus_ring(ui, &res, body, 6.);
+                        res.widget_info(|| {
+                            WidgetInfo::labeled(
+                                WidgetType::Button,
+                                true,
+                                format!(
+                                    "{}, nuevo nombre {}, {state}",
+                                    item.source_name, item.target_name
+                                ),
+                            )
+                        });
                         let link = model::relative(
                             &item.source_path,
                             &self.scan.as_ref().unwrap().directory,
@@ -1093,23 +1097,28 @@ impl Desktop {
             self.live.edit = None;
             return false;
         }
+        // The row menu needs a right click. This offers the same with the keyboard.
+        let conflict = self.preview.as_ref().and_then(|(_, p)| {
+            self.batch.conflicts.iter().copied().find(|&k| {
+                self.live.owner.get(k) == Some(&i) && p.items[k].status != MissingSource
+            })
+        });
+        let mut divert = false;
         let mut changed = false;
         let mut close = false;
         let response = Modal::new(Id::new("rename-edit")).show(ctx, |ui| {
             ui.set_width((ctx.screen_rect().width() - 80.).clamp(235., 420.));
             ui.heading("Editar archivo");
             ui.label(&scan.files[i].file_name);
-            changed |= ui
-                .checkbox(&mut self.selected[i], "Incluir en el lote")
-                .changed();
+            changed |= theme::check(ui, &mut self.selected[i], "Incluir en el lote").changed();
             ui.label("Nombre base");
             changed |= ui
-                .add(TextEdit::singleline(&mut self.batch.names[i]).hint_text(&self.title))
+                .add(theme::input(&mut self.batch.names[i]).hint_text(&self.title))
                 .changed();
             ui.label("Capítulo");
             changed |= ui
                 .add(
-                    TextEdit::singleline(&mut self.corrections[i])
+                    theme::input(&mut self.corrections[i])
                         .char_limit(5)
                         .hint_text("Automático"),
                 )
@@ -1132,7 +1141,10 @@ impl Desktop {
                     }
                 });
             }
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                if conflict.is_some() {
+                    divert = ui.button("Mover a la carpeta Error…").clicked();
+                }
                 if ui.button("Restablecer").clicked() {
                     self.batch.names[i].clear();
                     self.corrections[i].clear();
@@ -1141,7 +1153,10 @@ impl Desktop {
                 close = primary(ui, "Listo");
             });
         });
-        if close || response.should_close() {
+        if divert {
+            self.batch.divert = conflict;
+        }
+        if close || divert || response.should_close() {
             self.live.edit = None;
         }
         changed
@@ -1298,6 +1313,7 @@ impl Desktop {
             || conflicts > 0
             || (self.preview.is_some()
                 && (!self.batch.unmatched.is_empty()
+                    || self.batch.loose > 0
                     || ready == 0
                     || self
                         .preview
@@ -1308,10 +1324,10 @@ impl Desktop {
                 muted(ui, &self.batch.summary);
                 if conflicts > 0 {
                     ui.toggle_value(&mut self.batch.only_conflicts, "Solo conflictos");
-                    muted(ui, "Clic para corregir · Clic derecho para mover a Error");
+                    muted(ui, "Pulsa una fila para corregirla o moverla a Error");
                 }
-                if !self.batch.unmatched.is_empty() {
-                    if ui
+                if !self.batch.unmatched.is_empty()
+                    && ui
                         .button(
                             RichText::new(format!(
                                 "{} NFO sin asociar",
@@ -1321,9 +1337,26 @@ impl Desktop {
                         )
                         .on_hover_text("Ver archivos y asociarlos a vídeos")
                         .clicked()
-                    {
-                        self.live.groups.show();
-                    }
+                {
+                    self.live.groups.show();
+                }
+                if self.batch.loose > 0
+                    && self.preview.is_some()
+                    && ui
+                        .button(
+                            RichText::new(format!(
+                                "Incluir {}",
+                                count(self.batch.loose, "subtítulo")
+                            ))
+                            .color(p.warning),
+                        )
+                        .on_hover_text(
+                            "Si no los incluyes, conservarán el nombre anterior y el reproductor puede dejar de encontrarlos.",
+                        )
+                        .clicked()
+                {
+                    self.subtitles = true;
+                    changed = true;
                 }
                 if let Some(path) = self.batch.notes.first() {
                     ui.colored_label(

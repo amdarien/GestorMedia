@@ -15,6 +15,71 @@ pub fn background(ctx: &Context, translucent: bool) {
             .gamma_multiply(if translucent { 0.82 } else { 1. }),
     );
 }
+/// Single-line field as tall as the buttons beside it.
+pub fn input(value: &mut String) -> TextEdit<'_> {
+    TextEdit::singleline(value).margin(Margin::symmetric(
+        10,
+        if palette().compact { 4 } else { 8 },
+    ))
+}
+/// Checkbox with an outline that stands out from the card in every theme.
+pub fn check(ui: &mut Ui, value: &mut bool, name: &str) -> Response {
+    ui.scope(|ui| {
+        let p = palette();
+        let on = *value;
+        let widgets = &mut ui.visuals_mut().widgets;
+        for (w, stroke) in [
+            (&mut widgets.inactive, Stroke::new(1.25_f32, p.dim)),
+            (&mut widgets.hovered, Stroke::new(1.5_f32, p.accent)),
+            // Pressed or focused.
+            (&mut widgets.active, Stroke::new(2_f32, p.text)),
+        ] {
+            w.corner_radius = CornerRadius::same(4);
+            w.bg_fill = if on { p.accent } else { p.deep };
+            w.fg_stroke = Stroke::new(2_f32, if on { p.on } else { p.accent });
+            w.bg_stroke = stroke;
+        }
+        ui.checkbox(value, name)
+    })
+    .inner
+}
+/// Small button with an ×. `name` says what it closes or removes.
+pub fn dismiss(ui: &mut Ui, name: &str) -> Response {
+    let (r, res) = ui.allocate_exact_size(vec2(26., 26.), Sense::click());
+    let p = palette();
+    if res.hovered() {
+        ui.painter().rect_filled(r, 8., p.high);
+    }
+    let stroke = Stroke::new(1.5_f32, if res.hovered() { p.text } else { p.dim });
+    for a in [-1., 1.] {
+        let d = vec2(4., 4. * a);
+        ui.painter()
+            .line_segment([r.center() - d, r.center() + d], stroke);
+    }
+    focus_ring(ui, &res, r, 8.);
+    res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), name));
+    res.on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(name)
+}
+/// Paints one line of text that ends in an ellipsis if it does not fit.
+pub fn line(
+    p: &Painter,
+    pos: Pos2,
+    align: Align2,
+    value: &str,
+    font: FontId,
+    color: Color32,
+    width: f32,
+) -> Rect {
+    let mut job = text::LayoutJob::simple_singleline(value.to_owned(), font, color);
+    job.wrap.max_width = width.max(0.);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    let galley = p.layout_job(job);
+    let rect = align.anchor_size(pos, galley.size());
+    p.galley(rect.min, galley, color);
+    rect
+}
 pub fn heading(ui: &Ui) -> FontFamily {
     let name = FontFamily::Name("title".into());
     if ui.fonts(|f| f.families().contains(&name)) {
@@ -24,9 +89,7 @@ pub fn heading(ui: &Ui) -> FontFamily {
     }
 }
 pub fn work_row(ui: &mut Ui, w: &model::Work, meta: Option<&store::Meta>) -> bool {
-    let title = meta
-        .filter(|m| !m.title.is_empty())
-        .map_or(w.title.as_str(), |m| &m.title);
+    let title = store::title(w, meta);
     let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 56.), Sense::click());
     if ui.is_rect_visible(r) {
         let p = ui.painter_at(r);
@@ -37,7 +100,7 @@ pub fn work_row(ui: &mut Ui, w: &model::Work, meta: Option<&store::Meta>) -> boo
         focus_ring(ui, &res, r, 8.);
         let c = r.left_center() + vec2(20., 0.);
         let tint = if w.series {
-            Color32::from_rgb(240, 182, 117)
+            palette().amber
         } else {
             palette().accent
         };
@@ -54,28 +117,36 @@ pub fn work_row(ui: &mut Ui, w: &model::Work, meta: Option<&store::Meta>) -> boo
             tint,
             Stroke::NONE,
         ));
-        let q = p.with_clip_rect(r.shrink2(vec2(5., 0.)).intersect(p.clip_rect()));
-        q.text(
+        let width = r.width() - 52.;
+        line(
+            &p,
             r.min + vec2(44., 6.),
             Align2::LEFT_TOP,
             title,
             FontId::new(15., heading(ui)),
             palette().text,
+            width,
         );
-        let count = w.seasons.values().map(Vec::len).sum::<usize>();
+        let videos = w.seasons.values().map(Vec::len).sum::<usize>();
         let subtitle = if w.series {
-            format!("Serie   ·   {} temp.   ·   {count} vídeos", w.seasons.len())
-        } else if count == 1 {
+            format!(
+                "Serie   ·   {} temp.   ·   {}",
+                w.seasons.len(),
+                count(videos, "vídeo")
+            )
+        } else if videos == 1 {
             "Película".into()
         } else {
-            format!("Película   ·   {count} archivos")
+            format!("Película   ·   {}", count(videos, "archivo"))
         };
-        q.text(
+        line(
+            &p,
             r.min + vec2(44., 29.),
             Align2::LEFT_TOP,
-            subtitle,
+            &subtitle,
             FontId::monospace(13.),
             palette().dim,
+            width,
         );
         p.hline(
             r.x_range(),
@@ -150,7 +221,10 @@ pub fn drive_cards(ui: &mut Ui, drives: &[Drive], motion: bool) -> Option<PathBu
                 p.rect_stroke(
                     rect,
                     13.,
-                    Stroke::new(1_f32, Color32::from_white_alpha((14. + 72. * hover) as u8)),
+                    Stroke::new(
+                        1_f32,
+                        palette().line.lerp_to_gamma(palette().accent, hover * 0.6),
+                    ),
                     StrokeKind::Inside,
                 );
                 res.widget_info(|| {
@@ -194,14 +268,14 @@ pub fn drive_cards(ui: &mut Ui, drives: &[Drive], motion: bool) -> Option<PathBu
                 } else {
                     &d.label
                 };
-                let clip = Rect::from_min_max(rect.min, rect.max - vec2(45., 0.))
-                    .intersect(ui.clip_rect());
-                p.with_clip_rect(clip).text(
+                line(
+                    p,
                     rect.min + vec2(69., 17.),
                     Align2::LEFT_TOP,
                     label,
                     FontId::new(17., heading(ui)),
                     palette().text,
+                    width - 69. - 45.,
                 );
                 p.text(
                     rect.min + vec2(69., 39.),
@@ -381,12 +455,12 @@ fn tween(ui: &Ui, id: Id, on: bool) -> f32 {
     transition(ui.ctx(), id, on, ui.style().animation_time > 0.)
 }
 // The focus indicator must follow Tab immediately, even during a hover fade.
-fn focus_ring(ui: &Ui, res: &Response, rect: Rect, radius: f32) {
+pub fn focus_ring(ui: &Ui, res: &Response, rect: Rect, radius: f32) {
     if res.has_focus() {
         ui.painter().rect_stroke(
             rect,
             radius,
-            Stroke::new(2., palette().accent),
+            Stroke::new(2_f32, palette().accent),
             StrokeKind::Inside,
         );
     }
@@ -432,7 +506,7 @@ pub fn primary_feedback(ui: &Ui, res: &Response) {
         pen.rect_stroke(
             res.rect.shrink(2.),
             6.,
-            Stroke::new(2., palette().on),
+            Stroke::new(2_f32, palette().on),
             StrokeKind::Inside,
         );
     }

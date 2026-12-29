@@ -19,6 +19,20 @@ fn fuzzy(q: &str, s: &str) -> bool {
         .filter(|c| !c.is_whitespace())
         .all(|c| it.any(|v| v == c))
 }
+/// Lower goes first. A loose match only counts in the title: the cast and genre of a full
+/// library contain almost any sequence of letters and hid the title being searched.
+fn rank(q: &str, text: &str) -> Option<u8> {
+    let title = text.lines().next().unwrap_or_default();
+    if title.starts_with(q) {
+        Some(0)
+    } else if title.contains(q) {
+        Some(1)
+    } else if text.contains(q) {
+        Some(2)
+    } else {
+        fuzzy(q, title).then_some(3)
+    }
+}
 fn combination(ctx: &Context) -> Option<String> {
     ctx.input(|i| {
         i.events.iter().find_map(|e| {
@@ -364,6 +378,8 @@ impl Desktop {
                             c.y - 7. ..=c.y + 7.,
                             Stroke::new(1.5_f32, p.dim),
                         );
+                        theme::focus_ring(ui, &res, r, 8.);
+                        res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, !busy, "Alternar barra lateral"));
                         if res.on_hover_text("Alternar barra lateral").clicked() {
                             let mut next = self.prefs.clone();
                             next.appearance.collapsed = !next.appearance.collapsed;
@@ -443,6 +459,7 @@ impl Desktop {
                                                 .margin(Margin::symmetric(2, 8))
                                                 .hint_text("Pega una ruta y pulsa Intro"),
                                         );
+                                        let response = response.on_hover_text(&self.shell.path_input);
                                         if response.lost_focus()
                                             && ui.input(|i| i.key_pressed(Key::Enter))
                                             && !self.shell.path_input.trim().is_empty()
@@ -464,6 +481,14 @@ impl Desktop {
                                             1.,
                                             p.accent,
                                         );
+                                        theme::focus_ring(ui, &res, box_rect, 6.);
+                                        res.widget_info(|| {
+                                            WidgetInfo::labeled(
+                                                WidgetType::Button,
+                                                !busy,
+                                                "Elegir carpeta",
+                                            )
+                                        });
                                         pick =
                                             !busy && res.on_hover_text("Elegir carpeta").clicked();
                                     });
@@ -505,7 +530,7 @@ impl Desktop {
                 pen.line_segment([lens+vec2(3.,3.),lens+vec2(8.,8.)],stroke);
                 res.widget_info(||WidgetInfo::labeled(WidgetType::Button,!busy,"Buscar"));
                 if res.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Buscar títulos, discos o acciones").clicked()&&!busy{
-                    self.shell.open=!self.shell.open;self.shell.instant=false;self.shell.index=0;self.shell.query.clear();ctx.request_repaint();
+                    self.shell.open = !self.shell.open;self.shell.instant=false;self.shell.index=0;self.shell.query.clear();ctx.request_repaint();
                 }
                 if self.shell.open && !busy {
                     let input_rect=Rect::from_min_max(pos2(capsule.left()+36.,10.),pos2((capsule.right()-30.).max(capsule.left()+38.),38.));
@@ -516,6 +541,7 @@ impl Desktop {
                         let c=capsule.right_center()-vec2(18.,0.);
                         let close=ui.interact(Rect::from_center_size(c,vec2(26.,26.)),Id::new("close-search"),Sense::click());
                         for a in [-1.,1.]{let d=vec2(4.,4.*a);pen.line_segment([c-d,c+d],Stroke::new(1.5_f32,p.dim));}
+                        close.widget_info(||WidgetInfo::labeled(WidgetType::Button,true,"Cerrar búsqueda"));
                         if close.on_hover_text("Cerrar búsqueda").clicked(){self.shell.open=false;}
                     }
                 }else{ui.memory_mut(|m|m.surrender_focus(id));}
@@ -544,34 +570,39 @@ impl Desktop {
                     .corner_radius(16)
                     .show(ui, |ui| {
                         ui.set_width(w - 26.);
-                        let query = self.shell.query.trim().to_lowercase();
+                        let query = store::fold(self.shell.query.trim());
                         let mut choices = Vec::new();
                         for (i, label) in TABS
                             .iter()
                             .chain(["Abrir último lote", "Cambiar densidad"].iter())
                             .enumerate()
                         {
-                            if fuzzy(&query, &label.to_lowercase()) {
+                            if fuzzy(&query, &store::fold(label)) {
                                 choices.push((0, i, label.to_string()));
                             }
                         }
                         for (i, d) in self.drives.iter().enumerate() {
                             let label = format!("Explorar {}  {}", d.root, d.label);
-                            if !d.unavailable && fuzzy(&query, &label.to_lowercase()) {
+                            if !d.unavailable && fuzzy(&query, &store::fold(&label)) {
                                 choices.push((1, i, label));
                             }
                         }
-                        for (i, s) in self
+                        let mut found: Vec<_> = self
                             .library_data
                             .search
                             .iter()
                             .enumerate()
-                            .filter(|(_, s)| fuzzy(&query, s))
-                            .take(24)
-                        {
+                            .filter_map(|(i, s)| Some((rank(&query, s)?, i)))
+                            .collect();
+                        found.sort_unstable();
+                        for (_, i) in found.into_iter().take(24) {
                             let work = &self.library_data.works[i];
-                            let _ = s;
-                            choices.push((2, i, format!("Biblioteca   ·   {}", work.title)));
+                            let meta = self.library_data.info.get(&store::key(work));
+                            choices.push((
+                                2,
+                                i,
+                                format!("Biblioteca   ·   {}", store::title(work, meta)),
+                            ));
                         }
                         let n = choices.len();
                         if n == 0 {
@@ -620,20 +651,23 @@ impl Desktop {
                                                 if selected { p.accent } else { p.dim },
                                             ),
                                         );
-                                        let mut job = text::LayoutJob::simple_singleline(
-                                            text,
+                                        theme::line(
+                                            ui.painter(),
+                                            rect.left_center() + vec2(41., 0.),
+                                            Align2::LEFT_CENTER,
+                                            &text,
                                             FontId::proportional(14.),
                                             p.text,
+                                            rect.width() - 54.,
                                         );
-                                        job.wrap.max_width = rect.width() - 54.;
-                                        job.wrap.max_rows = 1;
-                                        job.wrap.break_anywhere = true;
-                                        let galley = ui.painter().layout_job(job);
-                                        ui.painter().galley(
-                                            rect.left_center() + vec2(41., -galley.size().y / 2.),
-                                            galley,
-                                            p.text,
-                                        );
+                                        r.widget_info(|| {
+                                            WidgetInfo::selected(
+                                                WidgetType::SelectableLabel,
+                                                true,
+                                                selected,
+                                                &text,
+                                            )
+                                        });
                                         let r = r.on_hover_cursor(CursorIcon::PointingHand);
                                         if j == *index
                                             && ctx.input(|i| {
@@ -789,7 +823,7 @@ impl Desktop {
                     ui.add_space(12.);
                 }
                 ui.add_enabled_ui(!busy, |ui| {
-                    for i in 0..7 {
+                    for (i, name) in TABS.into_iter().enumerate() {
                         if i == 2 {
                             if !short && !rail {
                                 ui.add_space(12.);
@@ -866,20 +900,13 @@ impl Desktop {
                                 StrokeKind::Inside,
                             );
                         }
-                        if res.has_focus() {
-                            pen.rect_stroke(
-                                r,
-                                21.,
-                                Stroke::new(1_f32, p.accent),
-                                StrokeKind::Inside,
-                            );
-                        }
+                        theme::focus_ring(ui, &res, r, 10.);
                         theme::icon(pen, i, c, Stroke::new(1.6_f32, color));
                         if !rail {
                             pen.text(
                                 c + vec2(21., 0.),
                                 Align2::LEFT_CENTER,
-                                TABS[i],
+                                name,
                                 FontId::new(14., FontFamily::Name("button".into())),
                                 if active { p.accent } else { p.text },
                             );
@@ -889,12 +916,12 @@ impl Desktop {
                                 WidgetType::SelectableLabel,
                                 res.enabled(),
                                 active,
-                                TABS[i],
+                                name,
                             )
                         });
                         if res
                             .on_hover_cursor(CursorIcon::PointingHand)
-                            .on_hover_text(TABS[i])
+                            .on_hover_text(name)
                             .clicked()
                         {
                             self.navigate(i);
@@ -908,6 +935,13 @@ impl Desktop {
 fn command_matches() {
     assert!(fuzzy("rnmb", "renombrar"));
     assert!(!fuzzy("zzz", "renombrar"));
+    let matrix = "the matrix\naccion\nkeanu reeves";
+    assert_eq!(rank("the", matrix), Some(0));
+    assert_eq!(rank("matrix", matrix), Some(1));
+    assert_eq!(rank("keanu", matrix), Some(2));
+    assert_eq!(rank("mtrx", matrix), Some(3));
+    // Scattered letters of the cast are not a match.
+    assert_eq!(rank("knrv", matrix), None);
 }
 #[test]
 fn centered_search_follows_click_focus_and_escape() {

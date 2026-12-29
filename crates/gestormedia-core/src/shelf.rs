@@ -242,9 +242,7 @@ fn label(text: &str) -> String {
     let cleaned = s.split_whitespace().collect::<Vec<_>>().join(" ");
     let cleaned = cleaned.chars().take(90).collect::<String>();
     let name = cleaned.trim_matches([' ', '.']);
-    if ["CON", "AUX", "NUL", "PRN", "ORIGINALES", "COM1", "LPT1"]
-        .contains(&name.to_ascii_uppercase().as_str())
-    {
+    if name.eq_ignore_ascii_case("ORIGINALES") || crate::renamer::reserved(name) {
         format!("_{name}")
     } else {
         name.into()

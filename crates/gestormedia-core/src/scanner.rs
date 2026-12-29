@@ -59,6 +59,11 @@ pub fn default_video_extensions() -> Vec<String> {
     .collect()
 }
 
+/// Order used for file lists: 2 goes before 10.
+pub fn natural_order(a: &str, b: &str) -> std::cmp::Ordering {
+    natord::compare_ignore_case(a, b)
+}
+
 pub fn scan_directory(options: &ScanOptions) -> Result<ScanResult, ScanError> {
     scan_while(options, &|| true)
 }
@@ -102,7 +107,7 @@ pub fn scan_progress(
     collected_paths.sort_by(|a, b| {
         let a_str = a.to_string_lossy();
         let b_str = b.to_string_lossy();
-        natord::compare_ignore_case(&a_str, &b_str)
+        natural_order(&a_str, &b_str)
     });
 
     let folder_name = root

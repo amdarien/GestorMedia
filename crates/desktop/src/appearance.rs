@@ -64,6 +64,21 @@ pub fn bindings() -> BTreeMap<String, String> {
     .map(|(k, v)| (k.into(), v.into()))
     .collect()
 }
+const THEMES: [(&str, &str); 7] = [
+    ("obsidian", "Obsidian"),
+    ("deep-tide", "Deep Tide"),
+    ("paper", "Paper"),
+    ("carbon", "Carbon"),
+    ("charcoal", "Charcoal"),
+    ("fjord", "Fjord"),
+    ("glacier", "Glacier"),
+];
+pub fn theme_name(id: &str) -> &'static str {
+    THEMES
+        .iter()
+        .find(|(key, _)| *key == id)
+        .map_or("Obsidian", |(_, name)| name)
+}
 #[derive(Clone, Copy)]
 pub struct StyleColors {
     pub bg: Color32,
@@ -80,6 +95,8 @@ pub struct StyleColors {
     pub warning: Color32,
     pub error: Color32,
     pub ok: Color32,
+    /// Folders and series.
+    pub amber: Color32,
     pub compact: bool,
     pub alternate: bool,
     pub opacity: f32,
@@ -142,6 +159,7 @@ impl AppearanceSettings {
                 warning: pair(0xffb59e, 0x9b4426),
                 ok: pair(0x10b981, 0x006b5f),
                 error: pair(0xffb4ab, 0xba1a1a),
+                amber: pair(0xeeba66, 0x9a5f00),
                 compact: self.density == "compact",
                 alternate: self.alternating_row_colors,
                 opacity: self.list_backdrop_opacity.min(100) as f32 / 100.,
@@ -359,7 +377,11 @@ impl Desktop {
                     w.bg_stroke = Stroke::new(1_f32, p.line.gamma_multiply(0.6));
                     w.fg_stroke = Stroke::new(1.5_f32, p.text);
                 }
+                // Track of the sliders.
+                s.visuals.widgets.inactive.bg_fill = p.line;
                 s.visuals.widgets.hovered.bg_stroke = Stroke::new(1_f32, p.accent);
+                // egui also uses this style for the control with keyboard focus.
+                s.visuals.widgets.active.bg_stroke = Stroke::new(2_f32, p.accent);
                 s.visuals.widgets.active.weak_bg_fill = p.selected;
                 s.visuals.widgets.hovered.weak_bg_fill = p.line;
                 s.spacing.item_spacing = if p.compact {
@@ -410,7 +432,7 @@ impl Desktop {
             heading(ui,6,"Tema y material de ventana");
             ui.horizontal_wrapped(|ui| {
                 let width=((ui.available_width()-16.)/3.).floor();
-                for (id,name) in [("obsidian","Obsidian"),("deep-tide","Deep Tide"),("paper","Paper")] {
+                for (id,name) in THEMES[..3].iter().copied() {
                     let mut demo = a.clone();
                     demo.theme_preset = id.into();
                     let p = demo.colors();
@@ -447,6 +469,8 @@ impl Desktop {
                         FontId::proportional(14.),
                         p.text,
                     );
+                    theme::focus_ring(ui, &res, r, 12.);
+                    res.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, ui.is_enabled(), a.theme_preset == id, format!("Tema {name}")));
                     if res.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                         a.theme_preset = id.into();
                     }
@@ -470,8 +494,8 @@ impl Desktop {
                 }
             });
             ui.horizontal_wrapped(|ui|{
-                for id in ["carbon","charcoal","fjord","glacier"]{
-                    if theme::animated_button(ui,&format!("{}{}",&id[..1].to_uppercase(),&id[1..]),a.theme_preset==id).clicked(){a.theme_preset=id.into();}
+                for (id,name) in THEMES[3..].iter().copied() {
+                    if theme::animated_button(ui,name,a.theme_preset==id).clicked(){a.theme_preset=id.into();}
                 }
             });
             CollapsingHeader::new("Personalizar colores").default_open(self.smoke&&std::env::var_os("GESTORMEDIA_COLORS_TEST").is_some()).show(ui,|ui|{
@@ -487,7 +511,7 @@ impl Desktop {
                         ui.allocate_ui_with_layout(vec2(192.,32.),Layout::left_to_right(Align::Center),|ui|{
                             if ui.color_edit_button_srgb(&mut rgb).changed(){a.overrides.insert(k.clone(),format!("#{:02x}{:02x}{:02x}",rgb[0],rgb[1],rgb[2]));}
                             ui.label(name);
-                            if a.overrides.contains_key(&k)&&ui.small_button("×").on_hover_text("Volver al color automático").clicked(){a.overrides.remove(&k);}
+                            if a.overrides.contains_key(&k)&&theme::dismiss(ui,"Volver al color automático").clicked(){a.overrides.remove(&k);}
                         });column+=1;if column%columns==0{ui.end_row();}
                     }
                 });
@@ -576,7 +600,7 @@ impl Desktop {
                     ui,
                     format!(
                         "{}  ·  {} %  ·  {}",
-                        a.theme_preset,
+                        theme_name(&a.theme_preset),
                         a.ui_scale_percent,
                         if a.density == "compact" {
                             "Compacto"
@@ -606,8 +630,26 @@ impl Desktop {
         });
         if before != *a {
             next.motion = a.animations_enabled;
-            self.persist(next);
+            self.persist_soon(next);
         }
+    }
+}
+#[test]
+fn default_themes_are_readable() {
+    for (id, name) in THEMES {
+        let a = AppearanceSettings {
+            theme_preset: id.into(),
+            ..Default::default()
+        };
+        let p = a.colors();
+        for bg in [p.bg, p.card, p.low, p.deep, p.high] {
+            for fg in [p.text, p.dim, p.accent, p.warning, p.error] {
+                assert!(contrast(fg, bg) >= 4.5, "{name}");
+            }
+            assert!(contrast(p.amber, bg) >= 3., "{name}");
+        }
+        assert!(contrast(p.on, p.accent) >= 4.5, "{name}");
+        assert_eq!(theme_name(id), name);
     }
 }
 fn ctx_limited(ui: &Ui, a: &AppearanceSettings) -> bool {
@@ -639,6 +681,8 @@ fn palette_contrast_and_saved_colors() {
             for fg in [p.text, p.dim, p.accent] {
                 assert!(contrast(fg, bg) >= 4.5);
             }
+            // Icons need 3:1.
+            assert!(contrast(p.amber, bg) >= 3., "{theme}");
         }
         assert!(contrast(p.on, p.accent) >= 4.5);
     }

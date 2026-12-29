@@ -16,6 +16,8 @@ pub struct Batch {
     pub only_conflicts: bool,
     pub summary: String,
     pub unmatched: Vec<String>,
+    /// Subtitles that would keep the old name while their video changes.
+    pub loose: usize,
 }
 impl Default for Batch {
     fn default() -> Self {
@@ -36,6 +38,7 @@ impl Default for Batch {
             only_conflicts: false,
             summary: String::new(),
             unmatched: vec![],
+            loose: 0,
         }
     }
 }
@@ -59,6 +62,7 @@ impl Batch {
         self.only_conflicts = false;
         self.summary.clear();
         self.unmatched.clear();
+        self.loose = 0;
         self.error.clear();
     }
     pub fn preview(&mut self, p: &RenamePreviewResult) {
@@ -116,12 +120,14 @@ impl Desktop {
                     });
                 } else {
                     ui.label(format!(
-                        "{} {n} archivos en {ms} ms.",
-                        if undone {
-                            "Se restauraron"
-                        } else {
-                            "Se renombraron"
-                        }
+                        "{} {} en {ms} ms.",
+                        match (undone, n) {
+                            (true, 1) => "Se restauró",
+                            (true, _) => "Se restauraron",
+                            (false, 1) => "Se renombró",
+                            (false, _) => "Se renombraron",
+                        },
+                        count(n, "archivo")
                     ));
                 }
                 if !undone {

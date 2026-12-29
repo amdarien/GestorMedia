@@ -1,15 +1,7 @@
 use super::*;
 use gestormedia_core::shelf;
 type Export = Box<(shelf::Request, shelf::Plan)>;
-fn cleanup_size(n: u64) -> String {
-    if n < 1024 {
-        format!("{n} B")
-    } else if n < 1024 * 1024 {
-        format!("{:.1} KB", n as f64 / 1024.)
-    } else {
-        bytes(n)
-    }
-}
+pub const TRANSFER: &str = "Trasladando vídeos";
 fn home() -> PathBuf {
     data()
         .parent()
@@ -37,6 +29,8 @@ pub enum Output {
     Rows(Vec<Row>, bool, String),
     Preview(Job),
     History(Vec<Job>),
+    /// Files moved in this run, message, library changes and saved jobs.
+    Moved(usize, String, Option<store::Update>, Vec<Job>),
 }
 pub enum Pending {
     Export(Export),
@@ -53,6 +47,7 @@ pub struct Tools {
     bin: bool,
     dest: String,
     jobs: Vec<Job>,
+    notice: String,
     pub confirm: Option<Pending>,
 }
 #[derive(Default)]
@@ -209,7 +204,8 @@ impl Desktop {
                 self.status = msg.clone();
                 self.tools.report = msg;
             }
-            Output::Saved(path) => self.status = format!("Guardado en {path}"),
+            Output::Saved(msg) => self.status = msg,
+            Output::Moved(..) => unreachable!("transfers are handled in poll"),
             Output::Export(pair) => {
                 self.tools.confirm = Some(Pending::Export(pair));
                 self.status = "Revisa los archivos que se guardarán".into()
@@ -249,7 +245,7 @@ impl Desktop {
             }
             ui.horizontal_wrapped(|ui| {
                 filters_changed |= ui
-                    .add(TextEdit::singleline(&mut self.tools.root).hint_text("Carpeta o disco"))
+                    .add(theme::input(&mut self.tools.root).hint_text("Carpeta o disco"))
                     .changed();
                 if ui.button("Elegir carpeta").clicked() {
                     if let Some(p) = rfd::FileDialog::new().pick_folder() {
@@ -271,7 +267,7 @@ impl Desktop {
             ui.horizontal_wrapped(|ui| {
                 filters_changed |= ui
                     .add(
-                        TextEdit::singleline(&mut self.tools.pattern)
+                        theme::input(&mut self.tools.pattern)
                             .hint_text("Ej. .nfo, .trickplay, thumb.jpg"),
                     )
                     .changed();
@@ -315,6 +311,8 @@ impl Desktop {
                     if primary(ui, "Buscar archivos") {
                         self.tools.report.clear();
                         self.tools.rows.clear();
+                        // Otherwise a cancelled search keeps showing the quarantine view.
+                        self.tools.bin = false;
                         self.start("Buscando archivos", move |tx, stop| {
                             let mut rows = Vec::new();
                             let mut warnings = vec![];
@@ -437,7 +435,7 @@ impl Desktop {
             format!(
                 "Seleccionados   {count} de {}   ·   {}. Comprueba las rutas.",
                 self.tools.rows.len(),
-                cleanup_size(selected_bytes)
+                bytes(selected_bytes)
             ),
         );
         ScrollArea::vertical().max_height(420.).show_rows(
@@ -448,11 +446,11 @@ impl Desktop {
                 for i in r {
                     let row = &mut self.tools.rows[i];
                     ui.horizontal(|ui| {
-                        if ui.checkbox(&mut row.selected, "").changed() {
+                        if theme::check(ui, &mut row.selected, "").changed() {
                             self.tools.hold.started = None;
                             delete = false;
                         }
-                        muted(ui, cleanup_size(row.size));
+                        muted(ui, bytes(row.size));
                         ui.add(Label::new(&row.path).truncate())
                             .on_hover_text(&row.path);
                     });
@@ -495,6 +493,9 @@ impl Desktop {
         }
     }
     pub fn transfer_ui(&mut self, ui: &mut Ui) {
+        if !self.tools.notice.is_empty() {
+            ui.strong(&self.tools.notice);
+        }
         card().show(ui,|ui|{
  ui.set_width(ui.available_width());
  ui.heading("Origen y destino");
@@ -516,7 +517,7 @@ impl Desktop {
  let total=files.iter().zip(&self.selected).filter(|(_,on)|**on).fold(0u64,|sum,(f,_)|sum.saturating_add(f.size_bytes));
  muted(ui,format!("{} de {} vídeos   ·   {}",self.selected.iter().filter(|x|**x).count(),files.len(),bytes(total)));
  ui.horizontal_wrapped(|ui|{
- ui.add(TextEdit::singleline(&mut self.tools.dest).hint_text("Carpeta de destino"));
+ ui.add(theme::input(&mut self.tools.dest).hint_text("Carpeta de destino"));
  if ui.button("Elegir destino").clicked(){if let Some(p)=rfd::FileDialog::new().pick_folder(){self.tools.dest=p.display().to_string()}}
  });
  ui.horizontal_wrapped(|ui|{
@@ -535,7 +536,7 @@ impl Desktop {
  });
  if let Some(s)=&self.scan{
  ScrollArea::vertical().id_salt("transfer-items").max_height(235.).show_rows(ui,32.,s.files.len(),|ui,rows|{
- for i in rows{ui.horizontal(|ui|{if ui.checkbox(&mut self.selected[i],"").changed(){self.preview=None}ui.add(Label::new(&s.files[i].full_path).truncate()).on_hover_text(&s.files[i].full_path);});}
+ for i in rows{ui.horizontal(|ui|{if theme::check(ui,&mut self.selected[i],"").changed(){self.preview=None}ui.add(Label::new(&s.files[i].full_path).truncate()).on_hover_text(&s.files[i].full_path);});}
  });
  }
  }else{if primary(ui,"Elegir carpeta de origen"){self.pick_batch();}}
@@ -563,6 +564,10 @@ impl Desktop {
                     ),
                 );
                 let resume = j.state == "Pendiente";
+                // A job already undone has nothing left to do.
+                if !resume && j.state != "Completado" {
+                    return;
+                }
                 if ui
                     .button(if resume {
                         "Reanudar"
@@ -638,6 +643,9 @@ impl Desktop {
                     let (req, plan) = pair.as_ref();
                     ui.heading("Guardar ficha y archivos");
                     ui.label(plan.nfo.display().to_string());
+                    if !req.series && plan.existing {
+                        muted(ui, "La película ya tiene un NFO. Se conservará sin cambios.")
+                    }
                     if let Some(routes) = &plan.routes {
                         muted(ui, routes.display().to_string())
                     }
@@ -665,7 +673,11 @@ impl Desktop {
                     };
                     ui.heading(label);
                     let rows: Vec<_> = self.tools.rows.iter().filter(|r| r.selected).collect();
-                    ui.label(format!("{} elementos seleccionados", rows.len()));
+                    ui.label(format!(
+                        "{} seleccionado{}",
+                        count(rows.len(), "elemento"),
+                        if rows.len() == 1 { "" } else { "s" }
+                    ));
                     if *action == "purge" {
                         ui.colored_label(palette().error, "Esta acción no se puede deshacer.");
                     }
@@ -683,7 +695,11 @@ impl Desktop {
                     } else {
                         "Trasladar archivos"
                     });
-                    ui.label(format!("{} vídeos   ·   {}", j.items.len(), bytes(j.bytes)));
+                    ui.label(format!(
+                        "{}   ·   {}",
+                        count(j.items.len(), "vídeo"),
+                        bytes(j.bytes)
+                    ));
                     ScrollArea::vertical().max_height(202.).show(ui, |ui| {
                         for item in &j.items {
                             let (a, b) = if reverse {
@@ -720,9 +736,13 @@ impl Desktop {
                     j.items.len().saturating_sub(j.done)
                 }
                 Pending::Clean(action) if *action != "restore" => weights.values().sum(),
-                Pending::Export(pair) => 1 + pair.1.moves.len(),
+                Pending::Export(pair) => export_cost(&pair.0, &pair.1),
                 _ => 0,
             };
+            if cost == 0 && matches!(pending, Pending::Export(_)) {
+                self.status = "La ficha y el cartel ya estaban guardados.".into();
+                return;
+            }
             let Some(mut permit) = self.permit(cost) else {
                 return;
             };
@@ -737,20 +757,36 @@ impl Desktop {
                             &req,
                             &plan.fingerprint,
                             art::encoded(&req.artwork_url),
-                        )
-                        .map_err(|e| e.to_string())?;
-                        permit.completed(cost);
-                        let paths: Vec<_> = result
+                        );
+                        // The files move before the details are written, so a later error
+                        // must not hide the ones that changed location.
+                        let paths: Vec<_> = plan
                             .moves
                             .iter()
+                            .filter(|i| i.to.is_file() && !i.from.exists())
                             .map(|i| (i.from.display().to_string(), i.to.display().to_string()))
                             .collect();
-                        if paths.is_empty() {
-                            return Ok(Event::Tool(Output::Saved(
-                                result.nfo.display().to_string(),
-                            )));
+                        match result {
+                            Ok(saved) => {
+                                permit.completed(cost);
+                                if paths.is_empty() {
+                                    return Ok(Event::Tool(Output::Saved(format!(
+                                        "Guardado en {}",
+                                        saved.folder.display()
+                                    ))));
+                                }
+                                Ok(Self::after_move(paths.len(), &paths))
+                            }
+                            Err(e) if paths.is_empty() => Err(e.to_string()),
+                            Err(e) => {
+                                permit.completed(paths.len());
+                                let mut event = Self::after_move(paths.len(), &paths);
+                                if let Event::Changed(_, msg, _) = &mut event {
+                                    *msg = format!("{msg}, pero no se guardó la ficha. {e}");
+                                }
+                                Ok(event)
+                            }
                         }
-                        Ok(Self::after_move(paths.len(), &paths))
                     })
                 }
                 Pending::Clean(action) => {
@@ -761,7 +797,6 @@ impl Desktop {
                         .filter(|r| r.selected)
                         .map(|r| (r.key.clone(), r.stamp.clone()))
                         .collect();
-                    self.tools.rows.clear();
                     self.start("Actualizando cuarentena", move |_, _| {
                         let n = items.len();
                         let errors = inventory::clean_tracked(
@@ -781,7 +816,8 @@ impl Desktop {
                 }
                 Pending::Move(j, action) => {
                     self.tools.jobs.clear();
-                    self.start("Trasladando vídeos", move |_, stop| {
+                    self.tools.notice.clear();
+                    self.start(TRANSFER, move |tx, stop| {
                         let rev = action == "undo" || j.reverse;
                         let paths: Vec<_> = j
                             .items
@@ -795,19 +831,45 @@ impl Desktop {
                                 (a.display().to_string(), b.display().to_string())
                             })
                             .collect();
-                        transfer::run_tracked(
+                        // The files moved before a pause go too, in case the library was not
+                        // updated then.
+                        let before = if action == "resume" { j.done } else { 0 };
+                        let total = paths.len() - before;
+                        let mut moved = paths[..before].to_vec();
+                        let _ = tx.send(Event::Progress(0, total));
+                        let result = transfer::run_tracked(
                             &data(),
                             j.items,
                             j.id,
                             action.to_string(),
                             &|| !stop.load(Ordering::Relaxed),
-                            &mut |n| permit.completed(n),
-                        )
-                        .map_err(|e| {
-                            format!("{e} Consulta los traslados anteriores para reanudar.")
-                        })?;
-                        permit.completed(cost);
-                        Ok(Self::after_move(paths.len(), &paths))
+                            &mut |a, b| {
+                                moved.push((a.display().to_string(), b.display().to_string()));
+                                permit.completed(moved.len() - before);
+                                let _ = tx.send(Event::Progress(moved.len() - before, total));
+                            },
+                        );
+                        let n = moved.len() - before;
+                        let Err(e) = result else {
+                            return Ok(Self::after_move(n, &moved));
+                        };
+                        let progress = format!("Se movieron {n} de {total}.");
+                        let mut msg = if stop.load(Ordering::Relaxed) {
+                            format!("Traslado en pausa. {progress} Pulsa Reanudar para seguir.")
+                        } else {
+                            format!("El traslado se detuvo. {progress} {e}")
+                        };
+                        let mut library = None;
+                        if n > 0 {
+                            if let Event::Changed(_, _, change) = Self::after_move(n, &moved) {
+                                if change.is_none() {
+                                    msg.push_str(" Repite el análisis para refrescar la biblioteca.");
+                                }
+                                library = change;
+                            }
+                        }
+                        let jobs = transfer::jobs(&data()).unwrap_or_default();
+                        Ok(Event::Tool(Output::Moved(n, msg, library, jobs)))
                     })
                 }
             }
@@ -909,7 +971,19 @@ fn permanent_only_deletes_unchanged_selection() {
     fs::remove_dir_all(root).unwrap();
 }
 
+// The NFO of a film is written once and an existing poster is not replaced.
+fn export_cost(req: &shelf::Request, plan: &shelf::Plan) -> usize {
+    let writes = req.series
+        || !plan.existing
+        || (plan.poster.is_none() && art::available(&req.artwork_url));
+    usize::from(writes) + plan.moves.len()
+}
+
 impl Tools {
+    pub fn transferred(&mut self, msg: &str, jobs: Vec<Job>) {
+        self.notice = msg.to_owned();
+        self.jobs = jobs;
+    }
     fn weights(&self) -> std::collections::HashMap<String, usize> {
         self.rows
             .iter()
